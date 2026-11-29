@@ -15,13 +15,13 @@ import {
   type PensumConcept, type PensumCourse, type PensumData, type PerfState,
 } from "./pensumData";
 
-const STATUS: Record<PerfState, { color: string; tint: string; glyph: string; label: string }> = {
+export const STATUS: Record<PerfState, { color: string; tint: string; glyph: string; label: string }> = {
   good:    { color: "#0ca30c", tint: "#0ca30c1f", glyph: "✓", label: "sidder" },
   mixed:   { color: "#fab219", tint: "#fab21926", glyph: "~", label: "blandet" },
   lacking: { color: "#d03b3b", tint: "#d03b3b1c", glyph: "!", label: "mangler" },
   unknown: { color: "#9A9AA8", tint: "#ffffff",   glyph: "?", label: "ukendt — intet bevis endnu" },
 };
-const ORDER: PerfState[] = ["good", "mixed", "lacking", "unknown"];
+export const ORDER: PerfState[] = ["good", "mixed", "lacking", "unknown"];
 const PAD = 24;
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -105,7 +105,7 @@ function Card({ children }: { children: React.ReactNode }) {
   return <div className="rounded-2xl bg-white p-5 shadow-sm">{children}</div>;
 }
 
-function Badge({ state }: { state: PerfState }) {
+export function Badge({ state }: { state: PerfState }) {
   const s = STATUS[state];
   return (
     <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold"
