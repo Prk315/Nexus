@@ -55,6 +55,7 @@ import { SprintPanel } from "./SprintPanel";
 import { StatsPanel } from "./StatsPanel";
 import { CodePanel } from "./code/CodePractice";
 import { RexOralPanel } from "./RexOralPanel";
+import { PensumPanel } from "./pensum/PensumPanel";
 
 /**
  * v6 (2026-10-05): separation + overblik. Three tabs, one concern each —
@@ -68,12 +69,17 @@ import { RexOralPanel } from "./RexOralPanel";
 /** v7 (2026-11-12): tredje tab, "Eksamen" — eksamenstrænerne (MLA-sættene,
  *  MatAn-tutoren, REX mundtlig) er deres egen aktivitet, ikke dagligt
  *  overblik, så de flyttede fra Overblik til egen fane. */
-type LearnTab = "overblik" | "course" | "exam";
+/** v8 (2026-11-27): fjerde fane, "Pensum" — det ugentlige kursuspensum
+ *  (AADS/HQP/HPPS) bygget fra kursusmapperne: én lille graf pr. kursus,
+ *  farvet efter præstation, med ugens lektion og dojo-projekter. Holdt
+ *  ADSKILT fra Kursus-fanens bogstier — pensum er kun det kursusmappen
+ *  indeholder (LearnAndRetain pipeline/course_week). */
+type LearnTab = "overblik" | "course" | "pensum" | "exam";
 
 function readTab(): LearnTab {
   try {
     const t = localStorage.getItem("nl-learn-tab");
-    return t === "course" || t === "exam" ? t : "overblik";
+    return t === "course" || t === "pensum" || t === "exam" ? t : "overblik";
   } catch {
     return "overblik";
   }
@@ -103,12 +109,13 @@ export function LearnPage() {
       <ToolDock />
       <div className="-mx-6 -mb-6 flex-1 overflow-y-auto bg-[#F6F5F1] text-[#1A1A24]">
         <div className={`mx-auto flex flex-col gap-6 px-4 pb-16 pt-6 sm:px-6 md:gap-8 md:px-8 md:pb-24 md:pt-10 ${
-          tab === "overblik" ? "max-w-6xl" : "max-w-xl md:max-w-2xl"}`}>
+          tab === "overblik" || tab === "pensum" ? "max-w-6xl" : "max-w-xl md:max-w-2xl"}`}>
           <OverviewStrip />
           <div className="flex justify-center">
             <div className="flex gap-1 rounded-full bg-[#EBEAE5] p-1">
               {pill("overblik", "Overblik")}
               {pill("course", "Kursus")}
+              {pill("pensum", "Pensum")}
               {pill("exam", "Eksamen")}
             </div>
           </div>
@@ -122,6 +129,7 @@ export function LearnPage() {
               <StatsPanel />
             </>
           )}
+          {tab === "pensum" && <PensumPanel />}
           {tab === "exam" && (
             <>
               <ExamPanel />
