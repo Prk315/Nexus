@@ -56,7 +56,7 @@ import { StatsPanel } from "./StatsPanel";
 import { CodePanel } from "./code/CodePractice";
 import { RexOralPanel } from "./RexOralPanel";
 import { PensumPanel } from "./pensum/PensumPanel";
-import { BlockFront } from "./front/BlockFront";
+import { OverblikTop } from "./front/OverblikTop";
 
 /**
  * v6 (2026-10-05): separation + overblik. Three tabs, one concern each —
@@ -173,13 +173,15 @@ function MatAnTutorCard() {
  *  skærme stakkes med GØR-fladen først; statistikken er orientering.
  *  Roadmap-træet, I/O-grafen og lektions-tidslinjen blev pensioneret
  *  2026-11-07 (eksamenerne overstået) — PathStatsPanel afløste dem.
- *  v2 (2026-11-29): den igangværende BLOK leder siden — BlockFront (én
- *  bånd pr. kursus: ugens lektion/dojo/frist + terminbånd med ugernes
- *  pensum-status) står øverst; dagen, review og stierne følger under. */
+ *  v2 (2026-11-29): den igangværende BLOK leder siden — OverblikTop (designet
+ *  på et canvas først): én header-boks med blok- og kortstatistik, tidslinje
+ *  til venstre, hele læringsgrafen i midten og de tre pensum-grafer (HPPS,
+ *  AADS, HQP) stablet til højre, alle i concept map-stilen fra Vault. Dagen,
+ *  review og stierne følger under. */
 function OverblikLayout({ onOpenCourseTab, onOpenPensum }: { onOpenCourseTab: () => void; onOpenPensum: () => void }) {
   return (
     <div className="flex flex-col gap-8">
-      <BlockFront onOpenPensum={onOpenPensum} />
+      <OverblikTop onOpenPensum={onOpenPensum} />
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-3">
         <div className="order-2 flex flex-col gap-6 lg:order-1 lg:col-span-1 lg:sticky lg:top-4">
           <DojoPanel />

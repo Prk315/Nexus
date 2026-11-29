@@ -1,0 +1,251 @@
+/**
+ * A concept graph drawn the way the Learn & Retain concept map in Vault draws
+ * one (web/generated/dag_forcegraph3d.html): lit spheres on a soft grey ground,
+ * thin edges tinted by review heat, dark labels on a 60 %-white pill, an
+ * orbit camera that drifts until you touch it.
+ *
+ * Generic over the Overblik's two uses — the whole learning graph (clustered
+ * per course, course names as labels) and the small pensum graphs (concept
+ * labels on the best-connected nodes). Sphere colour = performance state;
+ * a ring marks a node as "this week" (ink) or "due for review" (orange).
+ *
+ * Loaded lazily: three.js is heavy and only the Overblik needs it.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import ForceGraph3D, { type ForceGraphMethods } from "react-force-graph-3d";
+import SpriteText from "three-spritetext";
+import * as THREE from "three";
+import type { PerfState } from "../pensum/pensumData";
+
+export interface CMNode {
+  id: string;
+  state: PerfState;
+  /** 0..1 — sphere size, as importance does in the concept map. */
+  weight: number;
+  title: string;
+  group?: number;
+  ring?: "week" | "due";
+  heat?: number;
+}
+
+export interface CMLabel { id: string; text: string; strong?: boolean; group?: number; }
+
+interface Props {
+  nodes: CMNode[];
+  links: { source: string; target: string }[];
+  /** Labels on nodes (small graphs) or, with `group`, floating above a cluster (big graph). */
+  labels?: CMLabel[];
+  clustered?: boolean;
+  onNodeClick?: (id: string) => void;
+  ariaLabel: string;
+}
+
+export const SPHERE: Record<PerfState, string> = {
+  good: "#0ca30c", mixed: "#fab219", lacking: "#d03b3b", unknown: "#8b8b93",
+};
+const RING: Record<NonNullable<CMNode["ring"]>, string> = { week: "#1A1A24", due: "#C2410C" };
+
+function heatCol(h: number): string {
+  const t = Math.max(0, Math.min(1, h));
+  const c = [150, 152, 160], hot = [232, 84, 22];
+  return `rgb(${c.map((v, i) => Math.round(v + (hot[i] - v) * t)).join(",")})`;
+}
+
+type GNode = CMNode & { x?: number; y?: number; z?: number; vx?: number; vy?: number; vz?: number;
+                        fx?: number; fy?: number; fz?: number; isLabel?: boolean; label?: CMLabel };
+
+/** Greedy spiral packing of the course discs, pensum first in the middle —
+ *  the same arrangement the canvas mockup was drawn with. */
+function packCenters(groups: { id: number; n: number; first: boolean }[]) {
+  const placed: { id: number; x: number; y: number; r: number }[] = [];
+  for (const g of [...groups].sort((a, b) => Number(b.first) - Number(a.first) || b.n - a.n)) {
+    const r = 10 + 3.1 * Math.sqrt(g.n);
+    let t = 0, x = 0, y = 0;
+    for (;;) {
+      x = 1.15 * t * Math.cos(t); y = 1.7 * t * Math.sin(t);
+      if (placed.every((p) => Math.hypot(x - p.x, y - p.y) > r + p.r + 14)) break;
+      t += 0.05;
+    }
+    placed.push({ id: g.id, x, y, r });
+  }
+  return new Map(placed.map((p) => [p.id, p]));
+}
+
+let ringTexture: THREE.Texture | null = null;
+function ringSprite(color: string, size: number): THREE.Sprite {
+  if (!ringTexture) {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d")!;
+    g.strokeStyle = "#fff"; g.lineWidth = 6;
+    g.beginPath(); g.arc(32, 32, 27, 0, Math.PI * 2); g.stroke();
+    ringTexture = new THREE.CanvasTexture(c);
+  }
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: ringTexture, color, transparent: true, depthWrite: false }));
+  s.scale.set(size, size, 1);
+  return s;
+}
+
+function pill(text: string, strong: boolean, height: number): SpriteText {
+  const s = new SpriteText(text);
+  s.color = "#2f2f38";
+  s.backgroundColor = "rgba(249,249,251,0.62)";
+  s.padding = 1.2;
+  s.borderRadius = 2;
+  s.textHeight = height;
+  s.fontWeight = strong ? "700" : "500";
+  s.fontFace = "-apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif";
+  (s.material as THREE.SpriteMaterial).depthWrite = false;
+  return s;
+}
+
+function useSize<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setSize({ w: Math.floor(e.contentRect.width), h: Math.floor(e.contentRect.height) }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, size] as const;
+}
+
+const relSize = (n: GNode, base: number) => Math.cbrt(0.6 + 1.6 * n.weight) * base;
+
+export default function ConceptMap3D({ nodes, links, labels = [], clustered = false, onNodeClick, ariaLabel }: Props) {
+  const [box, size] = useSize<HTMLDivElement>();
+  const fg = useRef<ForceGraphMethods<GNode> | undefined>(undefined);
+  const big = nodes.length > 400;
+  const base = big ? 1.6 : 3.2;
+
+  const { data, centers } = useMemo(() => {
+    const centers = clustered
+      ? packCenters([...new Set(nodes.map((n) => n.group ?? 0))].map((id) => ({
+          id, n: nodes.filter((n) => (n.group ?? 0) === id).length,
+          first: labels.some((l) => l.group === id && l.strong),
+        })))
+      : null;
+    const gnodes: GNode[] = nodes.map((n) => {
+      const c = centers?.get(n.group ?? 0);
+      const j = () => (Math.random() - 0.5) * (c ? c.r : 40);
+      return { ...n, x: (c?.x ?? 0) + j(), y: (c?.y ?? 0) + j(), z: j() };
+    });
+    const byId = new Map(gnodes.map((n) => [n.id, n]));
+    for (const l of labels) {
+      if (l.group != null && centers) {
+        const c = centers.get(l.group);
+        if (c) gnodes.push({ id: `label:${l.group}`, state: "unknown", weight: 0, title: l.text, isLabel: true, label: l,
+                             fx: c.x, fy: c.y + c.r + 6, fz: 0 });
+      } else {
+        const n = byId.get(l.id);
+        if (n) n.label = l;
+      }
+    }
+    return { data: { nodes: gnodes, links: links.map((l) => ({ ...l })) }, centers };
+  }, [nodes, links, labels, clustered]);
+
+  // forces: weak charge, short springs, and (big graph) a pull toward each course's disc
+  useEffect(() => {
+    const g = fg.current;
+    if (!g) return;
+    const charge = g.d3Force("charge");
+    charge?.strength?.((n: GNode) => (n.isLabel ? 0 : big ? -6 : -22));
+    charge?.distanceMax?.(big ? 40 : 120);
+    g.d3Force("link")?.distance?.(big ? 6 : 12);
+    if (centers) {
+      g.d3Force("center", null);
+      let ns: GNode[] = [];
+      const pull = Object.assign((alpha: number) => {
+        for (const n of ns) {
+          if (n.isLabel) continue;
+          const c = centers.get(n.group ?? 0);
+          if (!c) continue;
+          n.vx! += (c.x - n.x!) * 0.12 * alpha;
+          n.vy! += (c.y - n.y!) * 0.12 * alpha;
+          n.vz! += (0 - n.z!) * 0.12 * alpha;
+        }
+      }, { initialize: (nodes: unknown[]) => { ns = nodes as GNode[]; } });
+      g.d3Force("cluster", pull);
+    }
+  }, [data, centers, big, size.w > 0]);
+
+  // zoomToFit frames a box the orbit can swing through, so it lands loose.
+  // Frame the settled nodes head-on instead: centre on their box, back off
+  // just far enough for both the card's width and height.
+  const fit = () => {
+    const g = fg.current;
+    if (!g || !size.w) return;
+    const ns = data.nodes.filter((n) => n.x != null);
+    if (!ns.length) return;
+    const lo = { x: Infinity, y: Infinity, z: Infinity }, hi = { x: -Infinity, y: -Infinity, z: -Infinity };
+    for (const n of ns) for (const k of ["x", "y", "z"] as const) {
+      lo[k] = Math.min(lo[k], n[k]!); hi[k] = Math.max(hi[k], n[k]!);
+    }
+    const c = { x: (lo.x + hi.x) / 2, y: (lo.y + hi.y) / 2, z: (lo.z + hi.z) / 2 };
+    const cam = g.camera() as THREE.PerspectiveCamera;
+    const t = Math.tan((cam.fov * Math.PI) / 360);
+    const dist = (big ? 1.12 : 1.18) * Math.max((hi.y - lo.y) / 2 / t, (hi.x - lo.x) / 2 / (t * (size.w / size.h)))
+      + (hi.z - lo.z) * 0.5;
+    g.cameraPosition({ x: c.x, y: c.y, z: c.z + dist }, c, 500);
+  };
+
+  // the concept map drifts until touched
+  useEffect(() => {
+    const g = fg.current;
+    if (!g || !size.w) return;
+    const ctl = g.controls() as { autoRotate: boolean; autoRotateSpeed: number; addEventListener: (e: string, f: () => void) => void };
+    ctl.autoRotate = true;
+    ctl.autoRotateSpeed = big ? 0.25 : 0.5;
+    ctl.addEventListener("start", () => { ctl.autoRotate = false; });
+  }, [size.w, big]);
+
+  return (
+    <div ref={box} role="img" aria-label={ariaLabel} className="absolute inset-0">
+      {size.w > 0 && (
+        <ForceGraph3D
+          ref={fg}
+          width={size.w}
+          height={size.h}
+          graphData={data}
+          backgroundColor="rgba(0,0,0,0)"
+          rendererConfig={{ alpha: true, antialias: true }}
+          showNavInfo={false}
+          controlType="orbit"
+          nodeRelSize={base}
+          nodeVal={(n: GNode) => (n.isLabel ? 0.0001 : 0.6 + 1.6 * n.weight)}
+          nodeColor={(n: GNode) => SPHERE[n.state]}
+          nodeOpacity={0.95}
+          nodeResolution={big ? 6 : 14}
+          nodeLabel={(n: GNode) => (n.isLabel ? "" : n.title)}
+          nodeThreeObjectExtend={(n: GNode) => !n.isLabel}
+          nodeThreeObject={(n: GNode) => {
+            if (n.isLabel && n.label) return pill(n.label.text, !!n.label.strong, n.label.strong ? 15 : 11);
+            if (!n.ring && !n.label) return null as unknown as THREE.Object3D;
+            const g = new THREE.Group();
+            const r = relSize(n, base);
+            if (n.ring) g.add(ringSprite(RING[n.ring], r * 3.1));
+            if (n.label) {
+              const s = pill(n.label.text, !!n.label.strong, big ? 3 : 9);
+              s.position.set(0, r + 6, 0);
+              g.add(s);
+            }
+            return g;
+          }}
+          linkColor={(l: { source: GNode | string; target: GNode | string }) => {
+            const a = l.source as GNode, b = l.target as GNode;
+            return heatCol(Math.max(a.heat ?? 0, b.heat ?? 0));
+          }}
+          linkOpacity={big ? 0.5 : 0.7}
+          linkWidth={0}
+          enableNodeDrag={false}
+          warmupTicks={big ? 40 : 60}
+          cooldownTicks={big ? 160 : 200}
+          onEngineStop={fit}
+          onNodeClick={(n: GNode) => { if (!n.isLabel) onNodeClick?.(n.id); }}
+        />
+      )}
+    </div>
+  );
+}
