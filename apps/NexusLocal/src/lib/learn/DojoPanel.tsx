@@ -21,7 +21,7 @@ interface DojoProject {
   title: string | null;
   track: string | null;
   level: string | null;
-  status: "started" | "green" | "reviewed";
+  status: "new" | "started" | "green" | "reviewed";
   updated_at: string;
 }
 interface DojoRun { project: string; passed: boolean; at: string }
@@ -62,6 +62,7 @@ export function useDojoToday(): { runs: number; green: number } | null {
 }
 
 const STATUS_CHIP: Record<DojoProject["status"], { label: string; cls: string }> = {
+  new:      { label: "ny",         cls: "bg-sky-100 text-sky-800" },
   started:  { label: "i gang",     cls: "bg-amber-100 text-amber-800" },
   green:    { label: "grøn",       cls: "bg-emerald-100 text-emerald-800" },
   reviewed: { label: "reviewed ✓", cls: "bg-indigo-100 text-indigo-800" },

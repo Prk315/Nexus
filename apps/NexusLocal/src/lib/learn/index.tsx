@@ -56,6 +56,7 @@ import { StatsPanel } from "./StatsPanel";
 import { CodePanel } from "./code/CodePractice";
 import { RexOralPanel } from "./RexOralPanel";
 import { PensumPanel } from "./pensum/PensumPanel";
+import { BlockFront } from "./front/BlockFront";
 
 /**
  * v6 (2026-10-05): separation + overblik. Three tabs, one concern each —
@@ -119,7 +120,7 @@ export function LearnPage() {
               {pill("exam", "Eksamen")}
             </div>
           </div>
-          {tab === "overblik" && <OverblikLayout onOpenCourseTab={() => pick("course")} />}
+          {tab === "overblik" && <OverblikLayout onOpenCourseTab={() => pick("course")} onOpenPensum={() => pick("pensum")} />}
           {tab === "course" && (
             <>
               <PathPanel />
@@ -171,18 +172,24 @@ function MatAnTutorCard() {
  *  review + eksamenskortene i den dobbelt så brede højrekolonne. På smalle
  *  skærme stakkes med GØR-fladen først; statistikken er orientering.
  *  Roadmap-træet, I/O-grafen og lektions-tidslinjen blev pensioneret
- *  2026-11-07 (eksamenerne overstået) — PathStatsPanel afløste dem. */
-function OverblikLayout({ onOpenCourseTab }: { onOpenCourseTab: () => void }) {
+ *  2026-11-07 (eksamenerne overstået) — PathStatsPanel afløste dem.
+ *  v2 (2026-11-29): den igangværende BLOK leder siden — BlockFront (én
+ *  bånd pr. kursus: ugens lektion/dojo/frist + terminbånd med ugernes
+ *  pensum-status) står øverst; dagen, review og stierne følger under. */
+function OverblikLayout({ onOpenCourseTab, onOpenPensum }: { onOpenCourseTab: () => void; onOpenPensum: () => void }) {
   return (
-    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-3">
-      <div className="order-2 flex flex-col gap-6 lg:order-1 lg:col-span-1 lg:sticky lg:top-4">
-        <DojoPanel />
-        <PathStatsPanel onOpenCourseTab={onOpenCourseTab} />
-      </div>
-      <div className="order-1 flex flex-col gap-6 lg:order-2 lg:col-span-2">
-        <TodayPanel onOpenCourseTab={onOpenCourseTab} />
-        <ReviewPanel />
-        <CodePanel />
+    <div className="flex flex-col gap-8">
+      <BlockFront onOpenPensum={onOpenPensum} />
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-3">
+        <div className="order-2 flex flex-col gap-6 lg:order-1 lg:col-span-1 lg:sticky lg:top-4">
+          <DojoPanel />
+          <PathStatsPanel onOpenCourseTab={onOpenCourseTab} />
+        </div>
+        <div className="order-1 flex flex-col gap-6 lg:order-2 lg:col-span-2">
+          <TodayPanel onOpenCourseTab={onOpenCourseTab} />
+          <ReviewPanel />
+          <CodePanel />
+        </div>
       </div>
     </div>
   );
