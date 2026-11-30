@@ -38,13 +38,13 @@
  * in localStorage — a preference, not state worth syncing.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useNexusAuth } from "@nexus/core";
 import { CourseProvider } from "./CourseContext";
 import { PathPanel } from "./PathPanel";
 import { ReviewPanel } from "./ReviewPanel";
 import { PathStatsPanel } from "./PathStatsPanel";
 import { DojoPanel } from "./DojoPanel";
-import { OverviewStrip } from "./OverviewStrip";
 import { MathKeyboardBar } from "./MathKeyboardBar";
 import { ToolDock } from "./tools/ToolDock";
 import { InfinitePanel } from "./InfinitePanel";
@@ -55,7 +55,7 @@ import { StatsPanel } from "./StatsPanel";
 import { CodePanel } from "./code/CodePractice";
 import { RexOralPanel } from "./RexOralPanel";
 import { PensumPanel } from "./pensum/PensumPanel";
-import { OverblikTop } from "./front/OverblikTop";
+import { OverblikHeader, OverblikTop, useOverblikState, type OverblikState } from "./front/OverblikTop";
 
 /**
  * v6 (2026-10-05): separation + overblik. Three tabs, one concern each —
@@ -85,58 +85,114 @@ function readTab(): LearnTab {
   }
 }
 
-export function LearnPage() {
+const VIEWS: { key: LearnTab; label: string }[] = [
+  { key: "overblik", label: "Overblik" },
+  { key: "course", label: "Kursus" },
+  { key: "pensum", label: "Pensum" },
+  { key: "exam", label: "Eksamen" },
+];
+
+/** v9 (2026-11-30): the tab pills moved into the header box as a menu at its
+ *  far right, and the stats header now leads every view. On the web the page
+ *  stands alone (no app bar), so the menu also carries sign-in. */
+function ViewMenu({ tab, onPick, onRequestLogin }: {
+  tab: LearnTab; onPick: (t: LearnTab) => void; onRequestLogin?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const { session, user, signOut } = useNexusAuth();
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", down);
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", down); document.removeEventListener("keydown", key); };
+  }, [open]);
+  const item = "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px]";
+  return (
+    <div ref={box} className="relative ml-auto shrink-0">
+      <button onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open}
+        className="flex h-8 items-center gap-1.5 rounded-lg bg-[#1A1A24] pl-3 pr-2 text-[13px] font-semibold text-white hover:bg-[#2C2C38]">
+        {VIEWS.find((v) => v.key === tab)?.label}
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className={`transition-transform ${open ? "rotate-180" : ""}`}>
+          <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 top-[calc(100%+6px)] z-50 w-48 rounded-xl border border-[#E3E2DC] bg-white p-1 text-[#1A1A24] shadow-[0_8px_24px_rgba(26,26,36,0.12)]">
+          {VIEWS.map((v) => (
+            <button key={v.key} role="menuitemradio" aria-checked={tab === v.key}
+              onClick={() => { onPick(v.key); setOpen(false); }}
+              className={`${item} ${tab === v.key ? "bg-[#F1F0EB] font-semibold" : "hover:bg-[#F6F5F1]"}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${tab === v.key ? "bg-[#1A1A24]" : "bg-transparent"}`} />
+              {v.label}
+            </button>
+          ))}
+          {onRequestLogin && (
+            <>
+              <div className="my-1 h-px bg-[#E3E2DC]" />
+              {session ? (
+                <button role="menuitem" onClick={() => { setOpen(false); void signOut(); }} className={`${item} hover:bg-[#F6F5F1]`}>
+                  <span className="min-w-0 flex-1 truncate text-[#62626C]">{user?.email}</span>
+                  <span className="shrink-0 font-semibold">Log ud</span>
+                </button>
+              ) : (
+                <button role="menuitem" onClick={() => { setOpen(false); onRequestLogin(); }} className={`${item} font-semibold hover:bg-[#F6F5F1]`}>
+                  Log ind
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function LearnPage({ standalone = false, onRequestLogin }: {
+  /** true on the web, where Learn is the whole page (no app bar above it). */
+  standalone?: boolean;
+  onRequestLogin?: () => void;
+}) {
   const [tab, setTab] = useState<LearnTab>(readTab);
+  const overblik = useOverblikState();
   const pick = (t: LearnTab) => {
     setTab(t);
     try { localStorage.setItem("nl-learn-tab", t); } catch { /* per-device convenience */ }
   };
-  const pill = (t: LearnTab, label: string) => (
-    <button
-      onClick={() => pick(t)}
-      className={`rounded-full px-4 py-1.5 text-sm font-semibold transition-colors ${
-        tab === t ? "bg-white text-[#1A1A24] shadow-sm" : "text-[#6E6E78] hover:text-[#1A1A24]"
-      }`}
-    >
-      {label}
-    </button>
-  );
+  const wide = tab === "overblik" || tab === "pensum";
   return (
     <CourseProvider>
       {/* Global på touch: klæber til ethvert fokuseret tekstfelt i Learn. */}
       <MathKeyboardBar />
       {/* Universel Calc/Python-dock — virker også oven på Review-overlayet. */}
       <ToolDock />
-      <div className="-mx-6 -mb-6 flex-1 overflow-y-auto bg-[#F6F5F1] text-[#1A1A24]">
-        <div className={`mx-auto flex flex-col gap-6 px-4 pb-16 pt-6 sm:px-6 md:gap-8 md:px-8 md:pb-24 md:pt-10 ${
-          tab === "overblik" || tab === "pensum" ? "max-w-6xl" : "max-w-xl md:max-w-2xl"}`}>
-          <OverviewStrip />
-          <div className="flex justify-center">
-            <div className="flex gap-1 rounded-full bg-[#EBEAE5] p-1">
-              {pill("overblik", "Overblik")}
-              {pill("course", "Kursus")}
-              {pill("pensum", "Pensum")}
-              {pill("exam", "Eksamen")}
-            </div>
+      <div className={`flex-1 overflow-y-auto bg-[#F6F5F1] text-[#1A1A24] ${standalone ? "" : "-mx-6 -mb-6 -mt-5"}`}
+           style={{ ["--nl-chrome" as string]: standalone ? "0px" : "65px" }}>
+        <div className="mx-auto flex max-w-[1760px] flex-col gap-3 px-3 pb-16 pt-3 sm:px-4 md:pb-20">
+          <OverblikHeader state={overblik}
+            right={<ViewMenu tab={tab} onPick={pick} onRequestLogin={standalone ? onRequestLogin : undefined} />} />
+          <div className={`mx-auto flex w-full flex-col gap-6 md:gap-8 ${wide ? "" : "max-w-xl pt-4 md:max-w-2xl md:pt-6"}`}>
+            {tab === "overblik" && <OverblikLayout state={overblik} onOpenCourseTab={() => pick("course")} onOpenPensum={() => pick("pensum")} />}
+            {tab === "course" && (
+              <>
+                <PathPanel />
+                <ChallengePanel />
+                <SprintPanel />
+                <InfinitePanel />
+                <StatsPanel />
+              </>
+            )}
+            {tab === "pensum" && <PensumPanel />}
+            {tab === "exam" && (
+              <>
+                <ExamPanel />
+                <MatAnTutorCard />
+                <RexOralPanel />
+              </>
+            )}
           </div>
-          {tab === "overblik" && <OverblikLayout onOpenCourseTab={() => pick("course")} onOpenPensum={() => pick("pensum")} />}
-          {tab === "course" && (
-            <>
-              <PathPanel />
-              <ChallengePanel />
-              <SprintPanel />
-              <InfinitePanel />
-              <StatsPanel />
-            </>
-          )}
-          {tab === "pensum" && <PensumPanel />}
-          {tab === "exam" && (
-            <>
-              <ExamPanel />
-              <MatAnTutorCard />
-              <RexOralPanel />
-            </>
-          )}
         </div>
       </div>
     </CourseProvider>
@@ -179,10 +235,12 @@ function MatAnTutorCard() {
  *  og stierne følger under.
  *  v3 (2026-11-30): dagsplanen (TodayPanel / lr_daily_plan) fjernet fra
  *  Overblik efter hans ønske — filen og edge-funktionen er urørte. */
-function OverblikLayout({ onOpenCourseTab, onOpenPensum }: { onOpenCourseTab: () => void; onOpenPensum: () => void }) {
+function OverblikLayout({ state, onOpenCourseTab, onOpenPensum }: {
+  state: OverblikState; onOpenCourseTab: () => void; onOpenPensum: () => void;
+}) {
   return (
     <div className="flex flex-col gap-8">
-      <OverblikTop onOpenPensum={onOpenPensum} />
+      <OverblikTop state={state} onOpenPensum={onOpenPensum} />
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-3">
         <div className="order-2 flex flex-col gap-6 lg:order-1 lg:col-span-1 lg:sticky lg:top-4">
           <DojoPanel />
