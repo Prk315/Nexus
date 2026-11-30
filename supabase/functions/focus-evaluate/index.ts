@@ -1,8 +1,7 @@
 // Supabase Edge Function: focus-evaluate
 //
 // Collapses focus_blocks + unlock_rules + blocked_sites + blocked_apps +
-// meal_sessions/meal_unlock_targets + today's time_entries into ONE
-// materialized verdict row per user:
+// today's time_entries into ONE materialized verdict row per user:
 //
 //   blocking_state(user_id, effective_domains, effective_processes,
 //                  reasons, today_minutes, computed_at)
@@ -22,6 +21,17 @@
 // apps/TimeTrackerApp/src-tauri/src/blocker/mod.rs. All of the decision logic
 // lives in ./logic.ts so it can be unit-tested without a network or a clock;
 // this file is I/O, validation, and the write.
+//
+// MEAL SESSIONS AND "FINISH DAY" ARE DISABLED (2026-11-30). Both were
+// user-initiated unblocks — a 30-minute per-meal window (`meal_sessions` ×
+// `meal_unlock_targets`) and an unblock-everything-until-midnight checkout
+// (`day_checkouts`). Removing their buttons is not enough: those tables are
+// anon-writable and the anon key is public, so a hand-written row would still
+// open the wall. This function therefore no longer reads them at all. The
+// tables and logic.ts's handling stay in place (and tested) so re-enabling is a
+// revert of this change, not a rebuild; the absent inputs are exactly
+// logic.ts's documented "no session can be active" path, which fails toward
+// blocked.
 //
 // TIMEZONE: hardcoded to Europe/Copenhagen. Full reasoning in logic.ts — the
 // short version is that focus_blocks times and time_entries.start_time are both
@@ -52,9 +62,6 @@ import {
   type FocusBlockRow,
   isoWeekday,
   localNow,
-  type CheckoutRow,
-  type MealSessionRow,
-  type MealTargetRow,
   TIMEZONE,
   type UnlockRuleRow,
 } from "./logic.ts";
@@ -228,38 +235,9 @@ async function computeAll(
       .select("user_id, process_name, domain, required_minutes, enabled"),
   );
 
-  // Meal sessions: a user-initiated 30-minute unblock of specific targets.
-  // Only potentially-active rows are fetched — `ends_at > now` bounds the scan
-  // as the table accretes one row per meal per day. As everywhere else in this
-  // function, a missing table (migration not applied) aborts the run rather
-  // than quietly evaluating every meal as inactive — which is also why the
-  // migration must be applied BEFORE this version of the function is deployed.
-  const mealSessions = unwrap<MealSessionRow>(
-    "meal_sessions",
-    await supabase
-      .from("meal_sessions")
-      .select("user_id, meal, started_at, ends_at")
-      .gt("ends_at", now.toISOString()),
-  );
-  const mealTargets = unwrap<MealTargetRow>(
-    "meal_unlock_targets",
-    await supabase
-      .from("meal_unlock_targets")
-      .select("user_id, meal, domain, process_name"),
-  );
-
-  // "Finish day" checkouts for today only — a checkout lapses at local midnight,
-  // so yesterday's rows can never matter. Fail-loudly like the rest: a missing
-  // table aborts the run (stale, still blocked) rather than reading as "no
-  // checkout", which is why the migration goes on before this deploys.
+  // meal_sessions / meal_unlock_targets / day_checkouts are deliberately NOT
+  // read — see "MEAL SESSIONS AND FINISH DAY ARE DISABLED" at the top.
   const { date: localDate, minutes: nowMinutes } = localNow(now, TIMEZONE);
-  const checkouts = unwrap<CheckoutRow>(
-    "day_checkouts",
-    await supabase
-      .from("day_checkouts")
-      .select("user_id, local_date, started_at")
-      .eq("local_date", localDate),
-  );
 
   // Schedule payload, joined by block_id. A 404 here means work unit 1's
   // migration has not been applied; that must abort rather than quietly
@@ -300,9 +278,6 @@ async function computeAll(
   const appsByUser = byUser(apps);
   const blocksByUser = byUser(blocks);
   const rulesByUser = byUser(rules);
-  const mealSessionsByUser = byUser(mealSessions);
-  const mealTargetsByUser = byUser(mealTargets);
-  const checkoutsByUser = byUser(checkouts);
 
   // Currently only 'default', but derived rather than assumed so a second user
   // does not silently go unevaluated. 'default' is always present so its row is
@@ -313,9 +288,6 @@ async function computeAll(
     ...appsByUser.keys(),
     ...blocksByUser.keys(),
     ...rulesByUser.keys(),
-    ...mealSessionsByUser.keys(),
-    ...mealTargetsByUser.keys(),
-    ...checkoutsByUser.keys(),
   ]);
 
   const weekday = isoWeekday(localDate);
@@ -334,11 +306,7 @@ async function computeAll(
         blockApps,
         blockSites,
         rules: rulesByUser.get(userId) ?? [],
-        mealSessions: mealSessionsByUser.get(userId) ?? [],
-        mealTargets: mealTargetsByUser.get(userId) ?? [],
-        nowMs: now.getTime(),
-        checkouts: checkoutsByUser.get(userId) ?? [],
-        todayLocal: localDate,
+        // No mealSessions / mealTargets / checkouts: the valves are disabled.
         weekday,
         nowMinutes,
         todayMinutes,
