@@ -98,6 +98,12 @@ export const LR = {
   fg:          "#1A1A24",
   fgSoft:      "#4A4F5C",
   fgMuted:     "#7A8090",
+  /** "On review today" — NexusLocal's Review page lights the queue with it.
+   *  A bright, light gold on purpose: Matematik's identity gold (#C8821A,
+   *  #D9A850, #7D540A) is a darker amber, and the pulsing halo — which no
+   *  lens ever draws — is what separates the two, not hue alone. */
+  reviewGold:  "#FFB800",
+  reviewHalo:  "#FFC83D",
 } as const;
 
 /** sRGB linear interpolation between two #rrggbb strings. Deliberately naive

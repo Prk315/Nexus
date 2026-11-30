@@ -20,6 +20,8 @@ export default defineConfig(async () => ({
       // has any business pulling that into its chunk. Same reason
       // `@nexus/core/coverage` exists in PathFinder and NexusLocal.
       "@nexus/core/pathfinder": path.resolve(__dirname, "../../../packages/nexus-core/src/pathfinder/index.ts"),
+      // Deep alias: three.js + react-force-graph-3d stay out of the barrel.
+      "@nexus/core/learngraph": path.resolve(__dirname, "../../../packages/nexus-core/src/learngraph/index.ts"),
       "@nexus/core/members": path.resolve(__dirname, "../../../packages/nexus-core/src/members.ts"),
       "@nexus/core": path.resolve(__dirname, "../../../packages/nexus-core/src/index.ts"),
     },

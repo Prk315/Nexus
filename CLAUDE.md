@@ -91,6 +91,7 @@ Key exports:
 - `useConnectedApps(pollInterval?)` — polls `/apps` and returns live app list
 - `NexusHeader` — shared top navigation bar rendered by every app
 - `LifeBar`, `AgentBar`, `CalendarSidebar`, `AppGraph3D`, `Chart2D`, `Chart3D`, `WorkflowViewer` — shared UI components
+- `LearnObservatory` — the 3D learning graph (Vault's Learn mode, NexusLocal's Review page). **Deep alias only**: `@nexus/core/learngraph`, never the barrel (it pulls three.js + react-force-graph-3d)
 
 The Rust mirror at `packages/nexus-core/crate/` re-exports the same types for use in Nexus's axum backend.
 

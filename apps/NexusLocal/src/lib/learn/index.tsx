@@ -38,7 +38,7 @@
  * in localStorage — a preference, not state worth syncing.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useNexusAuth } from "@nexus/core";
 import { CourseProvider } from "./CourseContext";
 import { PathPanel } from "./PathPanel";
@@ -57,6 +57,10 @@ import { RexOralPanel } from "./RexOralPanel";
 import { PensumPanel } from "./pensum/PensumPanel";
 import { OverblikHeader, OverblikTop, useOverblikState, type OverblikState } from "./front/OverblikTop";
 
+// Lazy: the Review view is Vault's 3D observatory (three.js +
+// react-force-graph-3d) — no other view should pay for it.
+const ReviewGraphPage = lazy(() => import("./review/ReviewGraphPage"));
+
 /**
  * v6 (2026-10-05): separation + overblik. Three tabs, one concern each —
  * "I dag" is the DO surface (the composed day + repetition), "Roadmap" is
@@ -74,12 +78,15 @@ import { OverblikHeader, OverblikTop, useOverblikState, type OverblikState } fro
  *  farvet efter præstation, med ugens lektion og dojo-projekter. Holdt
  *  ADSKILT fra Kursus-fanens bogstier — pensum er kun det kursusmappen
  *  indeholder (LearnAndRetain pipeline/course_week). */
-type LearnTab = "overblik" | "course" | "pensum" | "exam";
+/** v10 (2026-11-30): femte visning, "Review" — hele siden er Vaults
+ *  læringsgraf (den delte `@nexus/core/learngraph`, ikke Overblikkets egen
+ *  ConceptMap3D) med dagens review-kø lysende guld og "Start review" i bunden. */
+type LearnTab = "overblik" | "review" | "course" | "pensum" | "exam";
 
 function readTab(): LearnTab {
   try {
     const t = localStorage.getItem("nl-learn-tab");
-    return t === "course" || t === "pensum" || t === "exam" ? t : "overblik";
+    return t === "review" || t === "course" || t === "pensum" || t === "exam" ? t : "overblik";
   } catch {
     return "overblik";
   }
@@ -87,6 +94,7 @@ function readTab(): LearnTab {
 
 const VIEWS: { key: LearnTab; label: string }[] = [
   { key: "overblik", label: "Overblik" },
+  { key: "review", label: "Review" },
   { key: "course", label: "Kursus" },
   { key: "pensum", label: "Pensum" },
   { key: "exam", label: "Eksamen" },
@@ -161,7 +169,7 @@ export function LearnPage({ standalone = false, onRequestLogin }: {
     setTab(t);
     try { localStorage.setItem("nl-learn-tab", t); } catch { /* per-device convenience */ }
   };
-  const wide = tab === "overblik" || tab === "pensum";
+  const wide = tab === "overblik" || tab === "pensum" || tab === "review";
   return (
     <CourseProvider>
       {/* Global på touch: klæber til ethvert fokuseret tekstfelt i Learn. */}
@@ -183,6 +191,11 @@ export function LearnPage({ standalone = false, onRequestLogin }: {
                 <InfinitePanel />
                 <StatsPanel />
               </>
+            )}
+            {tab === "review" && (
+              <Suspense fallback={<div className="h-[max(520px,calc(100dvh-var(--nl-chrome,0px)-84px))] rounded-2xl border border-[#E3E2DC] bg-[#F7F6F2]" />}>
+                <ReviewGraphPage />
+              </Suspense>
             )}
             {tab === "pensum" && <PensumPanel />}
             {tab === "exam" && (

@@ -8,9 +8,13 @@
  * neighbourhood; course filtering hides via nodeVisibility so the simulation
  * is never restarted.
  *
- * Import pattern copied from ForceGraphView.tsx: `three` arrives transitively
- * and is pinned to ONE instance by vite.config.ts's resolve.dedupe — do not
- * add it to package.json or touch vite.config.ts.
+ * Import pattern copied from Vault's ForceGraphView.tsx: `three` arrives
+ * transitively and is pinned to ONE instance by Vault's vite.config.ts
+ * resolve.dedupe; NexusLocal resolves the single hoisted copy at the repo root.
+ *
+ * `highlightIds` (added 2026-11-30 for NexusLocal's Review page) turns a set
+ * of concepts gold with a pulsing halo, on top of whichever lens is active.
+ * Omitted — as Vault omits it — the map renders exactly as before.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph3D from "react-force-graph-3d";
@@ -90,10 +94,25 @@ function glowTest(n: LearnNode, lens: Lens): boolean {
   }
 }
 
-function radiusFor(n: LearnNode, lens: Lens): number {
-  // In 3D, sphere radius = cbrt(val) × nodeRelSize.
-  return Math.cbrt(nodeValFor(n, lens)) * NODE_REL_SIZE;
+/** A highlighted node never renders smaller than this val, so a gold node is
+ *  findable even when its lens would draw it as a speck. */
+const HIGHLIGHT_MIN_VAL = 12;
+
+function valFor(n: LearnNode, lens: Lens, highlighted: boolean): number {
+  const v = nodeValFor(n, lens);
+  return highlighted ? Math.max(v, HIGHLIGHT_MIN_VAL) : v;
 }
+
+function radiusFor(n: LearnNode, lens: Lens, highlighted = false): number {
+  // In 3D, sphere radius = cbrt(val) × nodeRelSize.
+  return Math.cbrt(valFor(n, lens, highlighted)) * NODE_REL_SIZE;
+}
+
+// Halo pulse: opacity breathes between these over PULSE_MS. Slow on purpose —
+// a fast blink across dozens of nodes reads as an alarm, not "due today".
+const PULSE_MIN = 0.55;
+const PULSE_MAX = 1;
+const PULSE_MS = 2400;
 
 // One shared glow texture: a 64×64 radial white gradient. Created once and
 // lazily (module import must not touch the DOM); only the SpriteMaterial is
@@ -186,9 +205,15 @@ export interface Map3DProps {
    *  one WebGL context is animating (the native replacement for the old
    *  iframe postMessage visibility handshake). */
   active: boolean;
+  /** Concepts to light gold with a pulsing halo (NexusLocal: today's review
+   *  queue). Keep the Set's identity stable between renders — a new Set
+   *  regenerates every node object. Omit for the plain map. */
+  highlightIds?: ReadonlySet<string> | null;
 }
 
-export function Map3D({ graph, lens, courseFilter, selectedId, onSelect, active }: Map3DProps) {
+export function Map3D({
+  graph, lens, courseFilter, selectedId, onSelect, active, highlightIds = null,
+}: Map3DProps) {
   const fgRef = useRef<any>(undefined);
   const hostRef = useRef<HTMLDivElement>(null);
   const hoverRef = useRef<SpriteText | null>(null);
@@ -303,23 +328,59 @@ export function Map3D({ graph, lens, courseFilter, selectedId, onSelect, active 
 
   // ── Per-lens accessors. react-force-graph only re-reads an accessor when
   // its function identity changes, so these are keyed on [lens].
-  const nodeVal = useCallback((raw: any) => nodeValFor(raw as LearnNode, lens), [lens]);
-  const nodeColor = useCallback((raw: any) => nodeColorFor(raw as LearnNode, lens), [lens]);
+  const isHl = useCallback(
+    (n: LearnNode) => highlightIds != null && highlightIds.has(n.id),
+    [highlightIds],
+  );
+  const nodeVal = useCallback(
+    (raw: any) => valFor(raw as LearnNode, lens, isHl(raw as LearnNode)),
+    [lens, isHl],
+  );
+  const nodeColor = useCallback(
+    (raw: any) => (isHl(raw as LearnNode) ? LR.reviewGold : nodeColorFor(raw as LearnNode, lens)),
+    [lens, isHl],
+  );
+
+  // Gold halo materials, registered as nodeThreeObject builds them so the
+  // pulse loop below touches only those (≤ the queue size), never all 1,067
+  // nodes. Rebuilt whenever nodeThreeObject's identity changes — every node
+  // object is regenerated then, so the old materials are orphaned.
+  const pulseMats = useRef<Set<THREE.SpriteMaterial>>(new Set());
 
   // Always-on labels (importance ≥ 0.25 → 60 nodes) + per-lens glow halos.
   // nodeThreeObjectExtend means the returned group is added ALONGSIDE the
   // default sphere — nodeColor/nodeVal keep working. Return null for ordinary
   // nodes (plain sphere, nothing else).
-  const nodeThreeObject = useCallback(
-    (raw: any): THREE.Object3D | undefined => {
+  const nodeThreeObject = useMemo(() => {
+    pulseMats.current = new Set();
+    return (raw: any): THREE.Object3D | undefined => {
       const n = raw as LearnNode;
+      const hl = isHl(n);
       const wantsLabel = n.importance >= LABEL_IMPORTANCE_MIN;
-      const wantsGlow = glowTest(n, lens);
-      if (!wantsLabel && !wantsGlow) return undefined;
+      const wantsGlow = !hl && glowTest(n, lens);
+      if (!wantsLabel && !wantsGlow && !hl) return undefined;
 
       const group = new THREE.Group();
-      const radius = radiusFor(n, lens);
+      const radius = radiusFor(n, lens, hl);
 
+      if (hl) {
+        // The review halo replaces the lens glow: one halo per node, and gold
+        // must win — a lens-coloured glow under it would muddy the signal.
+        const mat = new THREE.SpriteMaterial({
+          map: getGlowTexture(),
+          color: new THREE.Color(LR.reviewHalo),
+          transparent: true,
+          opacity: PULSE_MAX,
+          blending: THREE.NormalBlending, // additive vanishes on white paper
+          depthWrite: false,
+        });
+        const spr = new THREE.Sprite(mat);
+        // ~2.3× the lens glow's reach: at whole-graph zoom (5k+ nodes) the gold
+        // must read from across the map, over the red "in memory" glows.
+        spr.scale.setScalar(radius * 14);
+        group.add(spr);
+        pulseMats.current.add(mat);
+      }
       if (wantsGlow) {
         const spr = new THREE.Sprite(
           new THREE.SpriteMaterial({
@@ -347,9 +408,26 @@ export function Map3D({ graph, lens, courseFilter, selectedId, onSelect, active 
         group.add(s);
       }
       return group;
-    },
-    [lens],
-  );
+    };
+  }, [lens, isHl]);
+
+  // ── Review pulse. One rAF loop for every gold halo; idle when nothing is
+  // highlighted or the map is paused, so Vault (no highlights) pays nothing.
+  useEffect(() => {
+    if (!active || !highlightIds || highlightIds.size === 0) return;
+    // Reduced motion: the halos stay lit at full strength, they just don't breathe.
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    let raf = 0;
+    const t0 = performance.now();
+    const step = (t: number) => {
+      const phase = (Math.sin(((t - t0) / PULSE_MS) * Math.PI * 2) + 1) / 2;
+      const o = PULSE_MIN + (PULSE_MAX - PULSE_MIN) * phase;
+      for (const m of pulseMats.current) m.opacity = o;
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [active, highlightIds, nodeThreeObject]);
 
   // Hover label, imperative — putting hoveredId in nodeThreeObject's deps
   // would regenerate all 1067 objects on every mouse move.
@@ -374,11 +452,11 @@ export function Map3D({ graph, lens, courseFilter, selectedId, onSelect, active 
       s.padding = 2;
       s.borderRadius = 2;
       s.material.depthTest = false; // hover label always on top
-      s.position.y = radiusFor(raw as LearnNode, lens) + 7;
+      s.position.y = radiusFor(raw as LearnNode, lens, isHl(raw as LearnNode)) + 7;
       host.add(s);
       hoverRef.current = s;
     },
-    [lens, clearHoverSprite],
+    [lens, isHl, clearHoverSprite],
   );
 
   // ── Links: near-invisible baseline; the selected node's neighbourhood is
@@ -482,6 +560,20 @@ export function Map3D({ graph, lens, courseFilter, selectedId, onSelect, active 
     };
   }, [courseFilter]);
 
+  // ── Fit the camera ONCE per loaded graph, never on later engine stops.
+  // Rebuilding the node objects (a lens switch, a highlight change) restarts
+  // the engine, and when it stops the NEW objects have not been positioned
+  // yet — they all sit at the origin, so getGraphBbox returns a single
+  // node-sized box (±6.9) and zoomToFit flew the camera into the middle of
+  // the graph (distance ~24 from ~5,500). Measured 2026-11-30. A manual
+  // refresh yields a new LearnGraph, which re-arms the fit.
+  const fittedFor = useRef<LearnGraph | null>(null);
+  const handleEngineStop = useCallback(() => {
+    if (fittedFor.current === graph) return;
+    fittedFor.current = graph;
+    fgRef.current?.zoomToFit(600, 90);
+  }, [graph]);
+
   const handleNodeClick = useCallback((n: any) => onSelect(n.id), [onSelect]);
   const handleBackgroundClick = useCallback(() => onSelect(null), [onSelect]);
 
@@ -523,7 +615,7 @@ export function Map3D({ graph, lens, courseFilter, selectedId, onSelect, active 
             onNodeClick={handleNodeClick}
             onNodeHover={onNodeHover}
             onBackgroundClick={handleBackgroundClick}
-            onEngineStop={() => fgRef.current?.zoomToFit(600, 90)}
+            onEngineStop={handleEngineStop}
           />
         </MapErrorBoundary>
       ) : null /* placeholder until the container reports a real size */}

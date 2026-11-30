@@ -11,6 +11,8 @@ export default defineConfig({
     alias: {
       "@": path.resolve(__dirname, "./src"),
       "@nexus/core/coverage": path.resolve(__dirname, "../../packages/nexus-core/src/coverage.ts"),
+      // Deep alias: three.js + react-force-graph-3d stay out of the barrel.
+      "@nexus/core/learngraph": path.resolve(__dirname, "../../packages/nexus-core/src/learngraph/index.ts"),
       "@nexus/core/categories": path.resolve(__dirname, "../../packages/nexus-core/src/categories.ts"),
       "@nexus/core": path.resolve(__dirname, "../../packages/nexus-core/src/index.ts"),
     },

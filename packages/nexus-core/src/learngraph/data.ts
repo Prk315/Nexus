@@ -2,15 +2,25 @@
  * Learn & Retain observatory — data layer (P1, read-only).
  *
  * Loads the full lr_* concept DAG + learner memory state from the shared
- * NEXUS Supabase project via Vault's existing authenticated client, and
- * assembles it into one LearnGraph for the 3D map + inspector.
+ * NEXUS Supabase project and assembles it into one LearnGraph for the 3D
+ * map + inspector.
+ *
+ * Shared since 2026-11-30 (moved here from apps/Vault/Vault/src/learn/ so
+ * NexusLocal's Review page renders the SAME graph Vault does, not a copy that
+ * drifts). The caller passes its own Supabase client — Vault its
+ * authenticated one, NexusLocal `supabasePublic`. lr_* is `USING (true)` and
+ * keyed `user_id='default'`, so either reads the same rows.
  *
  * This file is pure data: no imports from palette.ts or any component, no
- * writes to lr_* (Vault never writes lr_* — the learning loop stays in
- * NexusLocal), no polling, no caching.
+ * writes to lr_* (the learning loop writes lr_* elsewhere), no polling, no
+ * caching.
  */
 
-import { supabase } from "../lib/supabase";
+/** The one method of a SupabaseClient this loader uses — structural, so
+ *  nexus-core needs no dependency on a particular supabase-js instance. */
+export interface LearnGraphClient {
+  from(table: string): any;
+}
 
 /** Which lr_ user owns the learner state. NOT Vault's auth uid.
  *  Every lr_memory_state / lr_retained_concept row in the DB is user_id='default'
@@ -170,7 +180,10 @@ async function fetchAll<T>(
 
 // ── Load + assemble ─────────────────────────────────────────────────────────
 
-export async function loadLearnGraph(signal?: AbortSignal): Promise<LearnGraph> {
+export async function loadLearnGraph(
+  supabase: LearnGraphClient,
+  signal?: AbortSignal,
+): Promise<LearnGraph> {
   const [courseRows, topicRows, conceptRows, prereqRows, memoryRows, retainedRows] =
     await Promise.all([
       fetchAll<CourseRow>(
