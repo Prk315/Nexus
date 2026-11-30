@@ -76,12 +76,10 @@ export function OverblikHeader({ state, right }: { state: OverblikState; right?:
                     deadlines={state.deadlines} right={right} />;
 }
 
-export function OverblikTop({ state, onOpenPensum }: { state: OverblikState; onOpenPensum: () => void }) {
+export function OverblikTop({ state, onOpenPensum }: { state: OverblikState; onOpenPensum: (courseKey: string) => void }) {
   const { rows, deadlines, pensum, ov, cur } = state;
-  const openCourse = (c: PensumCourse) => {
-    try { localStorage.setItem("nl-pensum-course", c.key); } catch { /* per-device */ }
-    onOpenPensum();
-  };
+  // the card opens that course's page under Courses (catalog keys = pensum keys)
+  const openCourse = (c: PensumCourse) => onOpenPensum(c.key);
 
   // The row fills what is left of the viewport under the header, so the whole
   // graph is in view without scrolling (--nl-chrome = app bar height, 0 on web).

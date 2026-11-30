@@ -48,13 +48,14 @@ import { DojoPanel } from "./DojoPanel";
 import { MathKeyboardBar } from "./MathKeyboardBar";
 import { ToolDock } from "./tools/ToolDock";
 import { InfinitePanel } from "./InfinitePanel";
-import { ExamPanel } from "./ExamPanel";
 import { ChallengePanel } from "./ChallengePanel";
 import { SprintPanel } from "./SprintPanel";
 import { StatsPanel } from "./StatsPanel";
 import { CodePanel } from "./code/CodePractice";
-import { RexOralPanel } from "./RexOralPanel";
-import { PensumPanel } from "./pensum/PensumPanel";
+import { CoursesPanel } from "./courses/CoursesPanel";
+import { readCoursePage, writeCoursePage } from "./courses/catalog";
+import { useCourse } from "./CourseContext";
+import type { CourseKey } from "./courses";
 import { OverblikHeader, OverblikTop, useOverblikState, type OverblikState } from "./front/OverblikTop";
 
 // Lazy: the Review view is Vault's 3D observatory (three.js +
@@ -81,12 +82,20 @@ const ReviewGraphPage = lazy(() => import("./review/ReviewGraphPage"));
 /** v10 (2026-11-30): femte visning, "Review" — hele siden er Vaults
  *  læringsgraf (den delte `@nexus/core/learngraph`, ikke Overblikkets egen
  *  ConceptMap3D) med dagens review-kø lysende guld og "Start review" i bunden. */
-type LearnTab = "overblik" | "review" | "course" | "pensum" | "exam";
+/** v11 (2026-11-30): "Pensum" blev til **Courses** — universitetskurserne
+ *  (AADS, HQP, HPPS, VR; MLA, MatAn, REX) som kort, hvert med sin egen side;
+ *  Eksamen-fanens trænere bor nu på deres kursus' side, og den gamle
+ *  "Kursus"-fane (bog-stierne) hedder **Paths**. */
+type LearnTab = "overblik" | "review" | "courses" | "paths";
 
 function readTab(): LearnTab {
   try {
     const t = localStorage.getItem("nl-learn-tab");
-    return t === "review" || t === "course" || t === "pensum" || t === "exam" ? t : "overblik";
+    if (t === "review" || t === "courses" || t === "paths") return t;
+    // names before v11
+    if (t === "course") return "paths";
+    if (t === "pensum" || t === "exam") return "courses";
+    return "overblik";
   } catch {
     return "overblik";
   }
@@ -95,9 +104,8 @@ function readTab(): LearnTab {
 const VIEWS: { key: LearnTab; label: string }[] = [
   { key: "overblik", label: "Overblik" },
   { key: "review", label: "Review" },
-  { key: "course", label: "Kursus" },
-  { key: "pensum", label: "Pensum" },
-  { key: "exam", label: "Eksamen" },
+  { key: "courses", label: "Courses" },
+  { key: "paths", label: "Paths" },
 ];
 
 /** v9 (2026-11-30): the tab pills moved into the header box as a menu at its
@@ -164,12 +172,16 @@ export function LearnPage({ standalone = false, onRequestLogin }: {
   onRequestLogin?: () => void;
 }) {
   const [tab, setTab] = useState<LearnTab>(readTab);
+  const [coursePage, setCoursePage] = useState<string | null>(readCoursePage);
   const overblik = useOverblikState();
   const pick = (t: LearnTab) => {
     setTab(t);
     try { localStorage.setItem("nl-learn-tab", t); } catch { /* per-device convenience */ }
   };
-  const wide = tab === "overblik" || tab === "pensum" || tab === "review";
+  const openCoursePage = (key: string | null) => { setCoursePage(key); writeCoursePage(key); };
+  // the menu's Courses always lands on the overview
+  const pickFromMenu = (t: LearnTab) => { if (t === "courses") openCoursePage(null); pick(t); };
+  const wide = tab === "overblik" || tab === "courses" || tab === "review";
   return (
     <CourseProvider>
       {/* Global på touch: klæber til ethvert fokuseret tekstfelt i Learn. */}
@@ -180,10 +192,11 @@ export function LearnPage({ standalone = false, onRequestLogin }: {
            style={{ ["--nl-chrome" as string]: standalone ? "0px" : "65px" }}>
         <div className="mx-auto flex max-w-[1760px] flex-col gap-3 px-3 pb-16 pt-3 sm:px-4 md:pb-20">
           <OverblikHeader state={overblik}
-            right={<ViewMenu tab={tab} onPick={pick} onRequestLogin={standalone ? onRequestLogin : undefined} />} />
+            right={<ViewMenu tab={tab} onPick={pickFromMenu} onRequestLogin={standalone ? onRequestLogin : undefined} />} />
           <div className={`mx-auto flex w-full flex-col gap-6 md:gap-8 ${wide ? "" : "max-w-xl pt-4 md:max-w-2xl md:pt-6"}`}>
-            {tab === "overblik" && <OverblikLayout state={overblik} onOpenCourseTab={() => pick("course")} onOpenPensum={() => pick("pensum")} />}
-            {tab === "course" && (
+            {tab === "overblik" && <OverblikLayout state={overblik} onOpenCourseTab={() => pick("paths")}
+              onOpenPensum={(key) => { openCoursePage(key); pick("courses"); }} />}
+            {tab === "paths" && (
               <>
                 <PathPanel />
                 <ChallengePanel />
@@ -197,42 +210,14 @@ export function LearnPage({ standalone = false, onRequestLogin }: {
                 <ReviewGraphPage />
               </Suspense>
             )}
-            {tab === "pensum" && <PensumPanel />}
-            {tab === "exam" && (
-              <>
-                <ExamPanel />
-                <MatAnTutorCard />
-                <RexOralPanel />
-              </>
+            {tab === "courses" && (
+              <CoursesTab state={overblik} page={coursePage} onOpenPage={openCoursePage}
+                onOpenPaths={() => pick("paths")} />
             )}
           </div>
         </div>
       </div>
     </CourseProvider>
-  );
-}
-
-/** MatAn-eksamenstræningen er et Artifact (fuld AI-tutor på Bastians egen
- *  Claude-subscription via sample — samme mønster som Concept
- *  Module-lektionerne og REX Censor), så appen bærer kun linket. 9
- *  opgavetyper fra eksamenssættene 2020–22 + prøveeksamenen, 39 aktive
- *  varianter, 34 guidede trin. */
-function MatAnTutorCard() {
-  return (
-    <section className="rounded-2xl border border-[#E3E2DC] bg-white p-5">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold">MatAn · Eksamenstutor</h2>
-          <p className="mt-0.5 text-xs text-black/50">
-            9 opgavetyper · 39 aktive varianter med AI-censor · prøveeksamen 5. nov
-          </p>
-        </div>
-        <a href="https://claude.ai/artifact/Qwyn8mky2X1hQ7a1SNbFxT" target="_blank" rel="noreferrer"
-          className="shrink-0 rounded-lg bg-[#1A1A24] px-3 py-2 text-xs font-semibold text-white">
-          Åbn tutoren ↗
-        </a>
-      </div>
-    </section>
   );
 }
 
@@ -249,7 +234,7 @@ function MatAnTutorCard() {
  *  v3 (2026-11-30): dagsplanen (TodayPanel / lr_daily_plan) fjernet fra
  *  Overblik efter hans ønske — filen og edge-funktionen er urørte. */
 function OverblikLayout({ state, onOpenCourseTab, onOpenPensum }: {
-  state: OverblikState; onOpenCourseTab: () => void; onOpenPensum: () => void;
+  state: OverblikState; onOpenCourseTab: () => void; onOpenPensum: (courseKey: string) => void;
 }) {
   return (
     <div className="flex flex-col gap-8">
@@ -265,5 +250,17 @@ function OverblikLayout({ state, onOpenCourseTab, onOpenPensum }: {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Courses, inside the CourseProvider: a course page's path button selects
+ *  that book path on the Paths tab. */
+function CoursesTab({ state, page, onOpenPage, onOpenPaths }: {
+  state: OverblikState; page: string | null; onOpenPage: (key: string | null) => void; onOpenPaths: () => void;
+}) {
+  const { setCourseKey } = useCourse();
+  return (
+    <CoursesPanel state={state} page={page} onOpenPage={onOpenPage}
+      onOpenPath={(k: CourseKey) => { setCourseKey(k); onOpenPaths(); }} />
   );
 }
