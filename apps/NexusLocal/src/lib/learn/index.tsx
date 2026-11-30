@@ -40,7 +40,6 @@
 
 import { useState } from "react";
 import { CourseProvider } from "./CourseContext";
-import { TodayPanel } from "./TodayPanel";
 import { PathPanel } from "./PathPanel";
 import { ReviewPanel } from "./ReviewPanel";
 import { PathStatsPanel } from "./PathStatsPanel";
@@ -176,8 +175,10 @@ function MatAnTutorCard() {
  *  v2 (2026-11-29): den igangværende BLOK leder siden — OverblikTop (designet
  *  på et canvas først): én header-boks med blok- og kortstatistik, tidslinje
  *  til venstre, hele læringsgrafen i midten og de tre pensum-grafer (HPPS,
- *  AADS, HQP) stablet til højre, alle i concept map-stilen fra Vault. Dagen,
- *  review og stierne følger under. */
+ *  AADS, HQP) stablet til højre, alle i concept map-stilen fra Vault. Review
+ *  og stierne følger under.
+ *  v3 (2026-11-30): dagsplanen (TodayPanel / lr_daily_plan) fjernet fra
+ *  Overblik efter hans ønske — filen og edge-funktionen er urørte. */
 function OverblikLayout({ onOpenCourseTab, onOpenPensum }: { onOpenCourseTab: () => void; onOpenPensum: () => void }) {
   return (
     <div className="flex flex-col gap-8">
@@ -188,7 +189,6 @@ function OverblikLayout({ onOpenCourseTab, onOpenPensum }: { onOpenCourseTab: ()
           <PathStatsPanel onOpenCourseTab={onOpenCourseTab} />
         </div>
         <div className="order-1 flex flex-col gap-6 lg:order-2 lg:col-span-2">
-          <TodayPanel onOpenCourseTab={onOpenCourseTab} />
           <ReviewPanel />
           <CodePanel />
         </div>
