@@ -189,16 +189,23 @@ the three removed controls were one loophole wearing three hats (`enabled = fals
 deleting the row, and flipping `block_mode` from `always` to `focus_only` all end with
 the thing unblocked) — restoring any one restores all three.
 
-**Meal sessions lost their buttons on 2026-11-25** (`MealsPanel`, added 2026-08-16):
-the per-meal "Start 30 min" buttons and the "Finish day — unlock until 23:59" button
-were removed on request — the same reasoning as the one-way block lists: an unblock
-you can trigger from the blocked device isn't a blocker. The server side is intact:
-`focus-evaluate` still folds `meal_sessions` and `day_checkouts` into
-`blocking_state`, the unique index (one session per meal per local day) still holds,
-and the panel still *renders* a running session's countdown, per-meal targets and
-today's Protocol plan — it just creates no rows. Expiry still re-blocks via a poke
-while the app is open, else on the cron pass (≤5 min late). Restoring either button
-restores the valve; don't do it casually.
+**Meal sessions and "Finish day" are OFF — both halves, since 2026-11-30.**
+`MealsPanel` (added 2026-08-16) used to offer two unblock valves: a 30-minute
+per-meal unblock of `meal_unlock_targets` (`meal_sessions`) and "Finish day —
+unlock everything until 23:59" (`day_checkouts`). They were removed in two layers,
+and the second is the one that matters:
+
+- **UI (#273, 2026-11-25):** the buttons are gone; the panel still shows per-meal
+  targets and today's Protocol plan but creates no rows.
+- **Server (#277, 2026-11-30, `focus-evaluate` v13):** the evaluator no longer
+  *reads* `meal_sessions`, `meal_unlock_targets` or `day_checkouts`. Hiding the
+  buttons alone closed nothing — those tables are anon-writable and the anon key is
+  public, so one REST insert still opened the wall.
+
+The tables, unique indexes and `logic.ts`'s meal/checkout handling (and its tests)
+are untouched, so re-enabling is a revert of `focus-evaluate/index.ts` plus a
+redeploy. Restoring a button alone now does nothing; restoring the evaluator read
+re-opens the valve for anyone with the anon key — don't do it casually.
 
 ### Usage tracking, and the one table with different RLS
 
