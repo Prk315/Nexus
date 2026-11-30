@@ -20,6 +20,7 @@
       "@/*": ["./src/*"],
       "@nexus/core/coverage": ["../../packages/nexus-core/src/coverage.ts"],
       "@nexus/core/categories": ["../../packages/nexus-core/src/categories.ts"],
+      "@nexus/core/learngraph": ["../../packages/nexus-core/src/learngraph/index.ts"],
       "@nexus/core": ["../../packages/nexus-core/src/index.ts"]
     }
   },

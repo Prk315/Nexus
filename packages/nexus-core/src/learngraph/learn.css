@@ -204,3 +204,22 @@
 .learn-insp-id { font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-size: 10.5px; color: var(--lr-fg-dim); user-select: all;
   padding-top: 10px; border-top: 1px solid var(--lr-border); word-break: break-all; }
+
+/* ── Review highlight (shared 2026-11-30; NexusLocal's Review page) ──
+   The legend dot mirrors Map3D's gold halo (LR.reviewGold / reviewHalo in
+   palette.ts — keep in sync), breathing on the same slow cycle. */
+.learn-review-dot { width: 10px; height: 10px; background: #FFB800;
+  box-shadow: 0 0 0 3px rgba(255,200,61,0.35), 0 0 10px 2px rgba(255,184,0,0.55);
+  animation: learn-review-pulse 2.4s ease-in-out infinite; }
+@keyframes learn-review-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(255,200,61,0.25), 0 0 6px 1px rgba(255,184,0,0.35); }
+  50%      { box-shadow: 0 0 0 4px rgba(255,200,61,0.45), 0 0 14px 3px rgba(255,184,0,0.7); }
+}
+@media (prefers-reduced-motion: reduce) { .learn-review-dot { animation: none; } }
+
+/* Footer slot: floats over the bottom-centre of the map, above the canvas
+   (z 3, like the HUD) but leaving the rest of the map draggable. */
+.learn-footer { position: absolute; left: 50%; bottom: 22px; z-index: 3;
+  transform: translateX(-50%); width: min(420px, calc(100% - 28px));
+  pointer-events: none; }
+.learn-footer > * { pointer-events: auto; }
