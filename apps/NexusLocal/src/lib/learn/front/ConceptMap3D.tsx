@@ -16,7 +16,7 @@ import ForceGraph3D, { type ForceGraphMethods } from "react-force-graph-3d";
 import SpriteText from "three-spritetext";
 import * as THREE from "three";
 import type { PerfState } from "../pensum/pensumData";
-import type { LayoutRequest } from "./layout.worker";
+import { graphKey, layoutInWorker, readLayout, writeLayout, type LayoutRequest } from "@nexus/core/graphlayout";
 
 export interface CMNode {
   id: string;
@@ -72,29 +72,6 @@ function packCenters(groups: { id: number; n: number; first: boolean }[], aspect
     placed.push({ id: g.id, x, y, r });
   }
   return new Map(placed.map((p) => [p.id, p]));
-}
-
-function fnv(s: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-  return (h >>> 0).toString(36);
-}
-
-/** One cached layout per device: the graph changes rarely, and a key built
- *  from its node ids, link count and card aspect drops a stale one. */
-const LAYOUT_KEY = "nl-cm-layout";
-function readLayout(key: string, n: number): Float32Array | null {
-  try {
-    const raw = localStorage.getItem(LAYOUT_KEY);
-    if (!raw) return null;
-    const v = JSON.parse(raw) as { key: string; pos: number[] };
-    return v.key === key && v.pos.length === 3 * n ? Float32Array.from(v.pos) : null;
-  } catch { return null; }
-}
-function writeLayout(key: string, pos: Float32Array) {
-  try {
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ key, pos: Array.from(pos, (v) => Math.round(v * 10) / 10) }));
-  } catch { /* quota: next visit just lays it out again */ }
 }
 
 let ringTexture: THREE.Texture | null = null;
@@ -244,7 +221,7 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
   }, [nodes, labels, clustered, aspect]);
 
   const layoutKey = useMemo(
-    () => (offload ? `${fnv(nodes.map((n) => n.id).join("|"))}:${links.length}:${aspect}` : ""),
+    () => (offload ? graphKey(nodes.map((n) => n.id), links.length, String(aspect)) : ""),
     [offload, nodes, links, aspect],
   );
   const [layout, setLayout] = useState<{ key: string; pos: Float32Array } | null>(null);
@@ -253,23 +230,23 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
   // cached layout, else lay it out in a worker (from the seed positions)
   useEffect(() => {
     if (!offload || done) return;
-    const cached = readLayout(layoutKey, nodes.length);
+    const cached = readLayout("overblik", layoutKey, nodes.length);
     if (cached) { setLayout({ key: layoutKey, pos: cached }); return; }
-    const w = new Worker(new URL("./layout.worker.ts", import.meta.url), { type: "module" });
-    w.onmessage = (e: MessageEvent<Float32Array>) => {
-      setLayout({ key: layoutKey, pos: e.data });
-      writeLayout(layoutKey, e.data);
-      w.terminate();
-    };
-    w.onerror = (e) => { console.error("[learn] graph layout worker failed", e); w.terminate(); };
+    // same forces the map used in the render loop: weak charge, short springs,
+    // a pull toward each course's disc with z flattened
     const req: LayoutRequest = {
       nodes: nodes.map((n, i) => ({ id: n.id, group: n.group ?? 0, x: seed.pos[i][0], y: seed.pos[i][1], z: seed.pos[i][2] })),
       links,
-      centers: [...(seed.centers?.values() ?? [])].map((c) => [c.id, c.x, c.y]),
-      ticks: 120,
+      charge: -6, distanceMax: 40, theta: 1.2, linkDistance: 6,
+      anchors: [...(seed.centers?.values() ?? [])].map((c) => [c.id, c.x, c.y, 0]),
+      anchorStrength: 0.12,
+      ticks: 120, alphaEnd: 0.02,
     };
-    w.postMessage(req);
-    return () => w.terminate();
+    const job = layoutInWorker(req);
+    job.result
+      .then((pos) => { setLayout({ key: layoutKey, pos }); writeLayout("overblik", layoutKey, pos); })
+      .catch((e) => console.error("[learn] graph layout worker failed", e));
+    return job.cancel;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [offload, layoutKey, seed]);
 
