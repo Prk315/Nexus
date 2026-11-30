@@ -95,6 +95,17 @@ export default function App() {
 
   if (showLogin && !session) return <LoginScreen appName="Nexus Local" />;
 
+  // On the web only Learn is used (2026-11-30): no app chrome at all — the
+  // Learn header carries the page switch and sign-in, so the dark bar above it
+  // was pure lost height.
+  if (!IS_TAURI) {
+    return (
+      <div className="flex h-dvh flex-col overflow-hidden">
+        <LearnPage standalone onRequestLogin={() => setShowLogin(true)} />
+      </div>
+    );
+  }
+
   return (
     // Full height with `min-h-0` on the row below, so the dashboard scrolls
     // inside itself rather than the whole page scrolling and taking the header
@@ -208,13 +219,13 @@ export default function App() {
           {IS_TAURI && <BleScan />}
         </Sidebar>
 
-        {/* px-6 pb-6 is load-bearing: LearnPage cancels it with `-mx-6 -mb-6` to
-            bleed its light background to the edges. */}
+        {/* px-6 pb-6 pt-5 is load-bearing: LearnPage cancels it with
+            `-mx-6 -mb-6 -mt-5` to bleed its light background to the edges. */}
         <main className="flex min-w-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-6 pt-5">
           {page === "time" && <TimeTrackerDashboard />}
           {page === "tasks" && <TasksPage />}
           {page === "protocol" && <ProtocolPage />}
-          {page === "learn" && <LearnPage />}
+          {page === "learn" && <LearnPage onRequestLogin={() => setShowLogin(true)} />}
         </main>
       </div>
     </div>

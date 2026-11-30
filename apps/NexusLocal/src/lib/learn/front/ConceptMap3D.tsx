@@ -55,14 +55,16 @@ type GNode = CMNode & { x?: number; y?: number; z?: number; vx?: number; vy?: nu
                         fx?: number; fy?: number; fz?: number; isLabel?: boolean; label?: CMLabel };
 
 /** Greedy spiral packing of the course discs, pensum first in the middle —
- *  the same arrangement the canvas mockup was drawn with. */
-function packCenters(groups: { id: number; n: number; first: boolean }[]) {
+ *  the same arrangement the canvas mockup was drawn with. The spiral is
+ *  stretched to the card's aspect, so a wide card gets a wide cloud. */
+function packCenters(groups: { id: number; n: number; first: boolean }[], aspect: number) {
+  const ax = 1.4 * Math.sqrt(aspect), ay = 1.4 / Math.sqrt(aspect);
   const placed: { id: number; x: number; y: number; r: number }[] = [];
   for (const g of [...groups].sort((a, b) => Number(b.first) - Number(a.first) || b.n - a.n)) {
     const r = 10 + 3.1 * Math.sqrt(g.n);
     let t = 0, x = 0, y = 0;
     for (;;) {
-      x = 1.15 * t * Math.cos(t); y = 1.7 * t * Math.sin(t);
+      x = ax * t * Math.cos(t); y = ay * t * Math.sin(t);
       if (placed.every((p) => Math.hypot(x - p.x, y - p.y) > r + p.r + 14)) break;
       t += 0.05;
     }
@@ -117,15 +119,22 @@ const relSize = (n: GNode, base: number) => Math.cbrt(0.6 + 1.6 * n.weight) * ba
 export default function ConceptMap3D({ nodes, links, labels = [], clustered = false, onNodeClick, ariaLabel }: Props) {
   const [box, size] = useSize<HTMLDivElement>();
   const fg = useRef<ForceGraphMethods<GNode> | undefined>(undefined);
+  const settled = useRef(false);
+  const ticks = useRef(0);
   const big = nodes.length > 400;
   const base = big ? 1.6 : 3.2;
 
+  // the card's aspect in coarse steps — a new step re-packs the clusters
+  const aspect = clustered && size.w && size.h ? Math.round((size.w / size.h) * 4) / 4 : 1;
+
   const { data, centers } = useMemo(() => {
+    settled.current = false;
+    ticks.current = 0;
     const centers = clustered
       ? packCenters([...new Set(nodes.map((n) => n.group ?? 0))].map((id) => ({
           id, n: nodes.filter((n) => (n.group ?? 0) === id).length,
           first: labels.some((l) => l.group === id && l.strong),
-        })))
+        })), aspect)
       : null;
     const gnodes: GNode[] = nodes.map((n) => {
       const c = centers?.get(n.group ?? 0);
@@ -144,7 +153,7 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
       }
     }
     return { data: { nodes: gnodes, links: links.map((l) => ({ ...l })) }, centers };
-  }, [nodes, links, labels, clustered]);
+  }, [nodes, links, labels, clustered, aspect]);
 
   // forces: weak charge, short springs, and (big graph) a pull toward each course's disc
   useEffect(() => {
@@ -190,12 +199,32 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
       + (hi.z - lo.z) * 0.5;
     g.cameraPosition({ x: c.x, y: c.y, z: c.z + dist }, c, 500);
   };
+  const onStop = () => { settled.current = true; fit(); };
+  // frame while it settles too — with four WebGL cards the cool-down takes
+  // seconds, and the default camera starts far out
+  const onTick = () => {
+    if (settled.current) return;
+    const t = ++ticks.current;
+    if (t === 1 || t % 25 === 0) fit(); // tick 1 = right after the warm-up ticks
+  };
+
+  // the card changes size with the window: frame it again once the layout has settled
+  useEffect(() => {
+    if (!settled.current) return;
+    const t = setTimeout(fit, 150);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [size.w, size.h]);
 
   // the concept map drifts until touched
   useEffect(() => {
     const g = fg.current;
     if (!g || !size.w) return;
-    const ctl = g.controls() as { autoRotate: boolean; autoRotateSpeed: number; addEventListener: (e: string, f: () => void) => void };
+    const ctl = g.controls() as { autoRotate: boolean; autoRotateSpeed: number; enableZoom: boolean;
+                                  addEventListener: (e: string, f: () => void) => void };
+    // The wheel scrolls the page. With zoom on, scrolling past a graph zoomed
+    // whichever one sat under the cursor and left it badly framed.
+    ctl.enableZoom = false;
     ctl.autoRotate = true;
     ctl.autoRotateSpeed = big ? 0.25 : 0.5;
     ctl.addEventListener("start", () => { ctl.autoRotate = false; });
@@ -242,7 +271,8 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
           enableNodeDrag={false}
           warmupTicks={big ? 40 : 60}
           cooldownTicks={big ? 160 : 200}
-          onEngineStop={fit}
+          onEngineStop={onStop}
+          onEngineTick={onTick}
           onNodeClick={(n: GNode) => { if (!n.isLabel) onNodeClick?.(n.id); }}
         />
       )}

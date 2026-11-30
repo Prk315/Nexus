@@ -32,7 +32,9 @@ const STACK = ["hpps", "aads", "hqp"] as const;
 type DL = Deadline[] | null | "nosession" | undefined;
 type Pensum = Record<string, PensumData | null | undefined>;
 
-export function OverblikTop({ onOpenPensum }: { onOpenPensum: () => void }) {
+/** Everything the Overblik reads, fetched once per Learn page — the header
+ *  box sits above every tab, the timeline and graphs only on Overblik. */
+export function useOverblikState() {
   const weeks = useMemo(() => termWeeks(), []);
   const rows = useMemo(() => timelineRows(weeks), [weeks]);
   const [deadlines, setDeadlines] = useState<DL>(undefined);
@@ -41,12 +43,16 @@ export function OverblikTop({ onOpenPensum }: { onOpenPensum: () => void }) {
 
   useEffect(() => {
     let alive = true;
-    (async () => {
-      const { data } = await supabase.auth.getSession();
-      if (!data.session) { if (alive) setDeadlines("nosession"); return; }
+    const loadDeadlines = async (signedIn: boolean) => {
+      if (!signedIn) { if (alive) setDeadlines("nosession"); return; }
       const d = await fetchDeadlines();
       if (alive) setDeadlines(d);
-    })();
+    };
+    supabase.auth.getSession().then(({ data }) => loadDeadlines(!!data.session));
+    // signing in from the header menu should fill the deadlines without a reload
+    const { data: sub } = supabase.auth.onAuthStateChange((ev, session) => {
+      if (ev === "SIGNED_IN" || ev === "SIGNED_OUT") loadDeadlines(!!session);
+    });
     for (const c of BUILT) {
       fetchPensum(c)
         .then((d) => alive && setPensum((p) => ({ ...p, [c.key]: d })))
@@ -55,30 +61,42 @@ export function OverblikTop({ onOpenPensum }: { onOpenPensum: () => void }) {
     fetchOverblik()
       .then((d) => alive && setOv(d))
       .catch((e) => { console.error("[learn] overblik graph fetch failed", e); if (alive) setOv(null); });
-    return () => { alive = false; };
+    return () => { alive = false; sub.subscription.unsubscribe(); };
   }, []);
 
+  const cur = weeks.find((w) => w.current);
+  return { weeks, rows, deadlines, pensum, ov, cur };
+}
+export type OverblikState = ReturnType<typeof useOverblikState>;
+
+/** The page header: the block + card statistics, with whatever `right` holds
+ *  (the Learn page's view menu) pinned to the far right. */
+export function OverblikHeader({ state, right }: { state: OverblikState; right?: React.ReactNode }) {
+  return <HeaderBox weeks={state.weeks} cur={state.cur} pensum={state.pensum} ov={state.ov}
+                    deadlines={state.deadlines} right={right} />;
+}
+
+export function OverblikTop({ state, onOpenPensum }: { state: OverblikState; onOpenPensum: () => void }) {
+  const { rows, deadlines, pensum, ov, cur } = state;
   const openCourse = (c: PensumCourse) => {
     try { localStorage.setItem("nl-pensum-course", c.key); } catch { /* per-device */ }
     onOpenPensum();
   };
-  const cur = weeks.find((w) => w.current);
 
+  // The row fills what is left of the viewport under the header, so the whole
+  // graph is in view without scrolling (--nl-chrome = app bar height, 0 on web).
   return (
-    <section className="flex flex-col gap-3.5">
-      <HeaderBox weeks={weeks} cur={cur} pensum={pensum} ov={ov} deadlines={deadlines} />
-      <div className="flex flex-col gap-3 lg:h-[640px] lg:flex-row">
-        <Timeline rows={rows} pensum={pensum} deadlines={deadlines} />
-        <BigGraph ov={ov} pensum={pensum} />
-        <div className="grid shrink-0 grid-cols-1 gap-2.5 sm:grid-cols-3 lg:w-[290px] lg:grid-cols-1 lg:grid-rows-3">
-          {STACK.map((k) => {
-            const c = PENSUM_COURSES.find((p) => p.key === k)!;
-            return <PensumCard key={k} course={c} data={c.pending ? null : pensum[k]} weekN={cur?.n ?? null}
-                               onOpen={() => openCourse(c)} />;
-          })}
-        </div>
+    <div className="flex flex-col gap-3 lg:h-[max(520px,calc(100dvh-var(--nl-chrome,0px)-84px))] lg:flex-row">
+      <Timeline rows={rows} pensum={pensum} deadlines={deadlines} />
+      <BigGraph ov={ov} pensum={pensum} />
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-3 lg:w-[300px] lg:grid-cols-1 lg:grid-rows-3 2xl:w-[340px]">
+        {STACK.map((k) => {
+          const c = PENSUM_COURSES.find((p) => p.key === k)!;
+          return <PensumCard key={k} course={c} data={c.pending ? null : pensum[k]} weekN={cur?.n ?? null}
+                             onOpen={() => openCourse(c)} />;
+        })}
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -100,16 +118,18 @@ function MiniBar({ c, total }: { c: Record<PerfState, number>; total: number }) 
   );
 }
 
-function Metric({ label, children, title }: { label: string; children: React.ReactNode; title?: string }) {
+function Metric({ label, children, title, className = "" }: {
+  label: string; children: React.ReactNode; title?: string; className?: string;
+}) {
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title={title}>
+    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap ${className}`} title={title}>
       <span className="text-[11px] text-[#62626C]">{label}</span>
       <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold tabular-nums">{children}</span>
     </span>
   );
 }
 
-const Sep = () => <span className="h-4 w-px bg-[#E3E2DC]" />;
+const Sep = ({ className = "" }: { className?: string }) => <span className={`h-4 w-px shrink-0 bg-[#E3E2DC] ${className}`} />;
 const dash = <span className="font-normal text-[#85858F]">—</span>;
 
 function heatCol(h: number) {
@@ -117,9 +137,9 @@ function heatCol(h: number) {
   return `rgb(${c.map((v, i) => Math.round(v + (hot[i] - v) * h)).join(",")})`;
 }
 
-function HeaderBox({ weeks, cur, pensum, ov, deadlines }: {
+function HeaderBox({ weeks, cur, pensum, ov, deadlines, right }: {
   weeks: ReturnType<typeof termWeeks>; cur: ReturnType<typeof termWeeks>[number] | undefined;
-  pensum: Pensum; ov: OverblikData | null | undefined; deadlines: DL;
+  pensum: Pensum; ov: OverblikData | null | undefined; deadlines: DL; right?: React.ReactNode;
 }) {
   const dl = Array.isArray(deadlines) ? deadlines : [];
   const firstExam = dl.find((d) => d.exam && !d.done)?.due ?? BLOCK.examMonday;
@@ -136,12 +156,12 @@ function HeaderBox({ weeks, cur, pensum, ov, deadlines }: {
   const v = <T,>(x: T | undefined | null, f: (x: T) => React.ReactNode) => (x === undefined ? loading : x === null ? dash : f(x));
 
   return (
-    <header className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-[#E3E2DC] bg-white px-3.5 py-2 text-[#1A1A24]">
+    <header className="flex min-h-[46px] flex-wrap items-center gap-x-3.5 gap-y-1.5 rounded-xl border border-[#E3E2DC] bg-white py-1.5 pl-3.5 pr-1.5 text-[#1A1A24]">
       <span className="whitespace-nowrap text-sm font-bold">
         {cur?.kind === "break" ? "Juleferie" : cur?.kind === "exam" ? "Eksamensuge"
           : cur?.n ? <>Uge {cur.n}<span className="text-[#A0A0AA]">/{TEACHING_WEEKS(weeks)}</span></> : BLOCK.label}
       </span>
-      <span className="whitespace-nowrap text-[11px] text-[#62626C]">{DAYS_TO(firstExam)} dage til eksamen</span>
+      <span className="whitespace-nowrap text-[11px] text-[#62626C]">{DAYS_TO(firstExam)} d til eksamen</span>
       <Sep />
       <Metric label="Pensum">
         {pensumReady ? <>{pc.length}<MiniBar c={counts(pc)} total={Math.max(1, pc.length)} /></> : loading}
@@ -152,9 +172,8 @@ function HeaderBox({ weeks, cur, pensum, ov, deadlines }: {
           <MiniBar c={gc} total={Math.max(1, graphNodes.length)} /></>)}
       </Metric>
       <Sep />
-      <Metric label="Kort" title={cards?.dueByCourse.map(([c, n]) => `${c} ${n}`).join(" · ")}>
-        {v(ov, () => cards && Number.isFinite(cards.due)
-          ? <>{cards.due}<span className="font-normal text-[#62626C]">til repetition</span></> : dash)}
+      <Metric label="Til repetition" title={cards?.dueByCourse.map(([c, n]) => `${c} ${n}`).join(" · ")}>
+        {v(ov, () => cards && Number.isFinite(cards.due) ? cards.due : dash)}
       </Metric>
       <Metric label="Varme" title={cards ? `${cards.warm} varme · ${cards.cold} kolde` : undefined}>
         {v(ov, () => cards ? <>{cards.heatAvg.toFixed(2).replace(".", ",")}
@@ -166,8 +185,8 @@ function HeaderBox({ weeks, cur, pensum, ov, deadlines }: {
           </span></> : dash)}
       </Metric>
       <Metric label="Mestret">{v(ov, () => (cards?.masteredPct != null ? `${cards.masteredPct} %` : dash))}</Metric>
-      <Metric label="Stabilitet">{v(ov, () => (cards?.stabilityMedian != null ? `${Math.round(cards.stabilityMedian)} d` : dash))}</Metric>
-      <Metric label="Repeteret 7 d">{v(ov, () => (cards ? cards.reviewed7d : dash))}</Metric>
+      <Metric label="Stabilitet" className="max-xl:hidden">{v(ov, () => (cards?.stabilityMedian != null ? `${Math.round(cards.stabilityMedian)} d` : dash))}</Metric>
+      <Metric label="Repeteret 7 d" className="max-2xl:hidden">{v(ov, () => (cards ? cards.reviewed7d : dash))}</Metric>
       <Sep />
       <Metric label="Dojo">{pensumReady ? `${dojoNew} nye` : loading}</Metric>
       <span className="ml-auto whitespace-nowrap text-[11.5px] font-semibold">
@@ -179,6 +198,7 @@ function HeaderBox({ weeks, cur, pensum, ov, deadlines }: {
             </span>
           : <span className="font-normal text-[#85858F]">Ingen kommende frister</span>}
       </span>
+      {right}
     </header>
   );
 }
