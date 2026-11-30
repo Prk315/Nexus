@@ -758,6 +758,17 @@ export async function fetchReviewQueue(limit: number = REVIEW_QUEUE_SIZE): Promi
     else if (candidates.length > 0) perConcept.set(dc.concept_id, candidates);
   }
 
+  // ⚠️ Due concepts the unit content cannot serve (2026-11-30: 84 of 90 —
+  // 58 had no unit at all, mostly Modern C; 23 had a unit with no drill for
+  // them; 3 pointed at a unit without content) used to fall out of the
+  // classic track entirely, and the queue came up at 15 instead of 30. They
+  // now go through the same fallback chain as the memory-wide track:
+  // authored drills in any unit that covers them → the drill bank → a
+  // synthesised choice card. Flagged cards are skipped at every step.
+  const unserved = due.filter((dc) => !perConcept.has(dc.concept_id)).slice(0, Math.ceil(limit * 1.5));
+  const fallback = await resolveFallbackItems(unserved.map((dc) => dc.concept_id), flagged)
+    .catch(() => new Map<string, ReviewQueueItem>());
+
   let attemptCounts: Record<string, number> = {};
   try {
     attemptCounts = await fetchAttemptCounts(Array.from(allCandidateIds));
@@ -766,9 +777,19 @@ export async function fetchReviewQueue(limit: number = REVIEW_QUEUE_SIZE): Promi
     // zero counts) still yields a valid, deterministic pick.
   }
 
+  // One card once per session: a group drill credits every concept in its
+  // group, so several due concepts could resolve to the SAME card and it was
+  // served twice in one session (seen 2026-11-30 — mc-191-b1, prob_m1_u1-p1-d2
+  // …). A concept whose only card is already queued is covered by that card.
+  const usedDrills = new Set<string>();
   const pickFor = (dc: (typeof due)[number]): ReviewQueueItem | null => {
-    const candidates = perConcept.get(dc.concept_id);
-    if (!candidates || candidates.length === 0) return null;
+    const all = perConcept.get(dc.concept_id);
+    const candidates = all?.filter((c) => !usedDrills.has(c.drill.id));
+    if (!candidates || candidates.length === 0) {
+      if (all && all.length > 0) return null;
+      const fb = fallback.get(dc.concept_id);
+      return fb && !usedDrills.has(fb.drill.id) ? fb : null;
+    }
 
     let pool = candidates;
     if (dc.least_seen_lens) {
@@ -806,7 +827,7 @@ export async function fetchReviewQueue(limit: number = REVIEW_QUEUE_SIZE): Promi
   for (const dc of due) {
     if (items.length >= classicCap) break;
     const item = pickFor(dc);
-    if (item) items.push(item);
+    if (item) { items.push(item); usedDrills.add(item.drill.id); }
   }
 
   // ── Resten af køen: ALT brugeren har haft om, ikke kun mestrede paths ──
@@ -820,10 +841,11 @@ export async function fetchReviewQueue(limit: number = REVIEW_QUEUE_SIZE): Promi
   // selv". Deterministisk (hash-shuffle af concept_id): samme kø, samme dag.
   if (items.length < limit) {
     try {
-      const extra = (await memoryWideDue(
+      const extra = await memoryWideDue(
         limit - items.length,
         new Set(items.map((i) => i.conceptId)),
-      )).filter((i) => !flagged.has(i.drill.id));
+        flagged,
+      );
       // VÆV dem ind i stedet for at hænge dem bagpå: klassisk-først betød at
       // kort 1-6 altid var LA, og den der stopper efter en håndfuld kort har
       // bogstaveligt talt kun set Lineær Algebra — præcis klagen blandingen
@@ -831,7 +853,10 @@ export async function fetchReviewQueue(limit: number = REVIEW_QUEUE_SIZE): Promi
       const woven: ReviewQueueItem[] = [];
       for (let i = 0; i < Math.max(items.length, extra.length); i++) {
         if (i < items.length) woven.push(items[i]);
-        if (i < extra.length) woven.push(extra[i]);
+        if (i < extra.length && !usedDrills.has(extra[i].drill.id)) {
+          woven.push(extra[i]);
+          usedDrills.add(extra[i].drill.id);
+        }
       }
       items.length = 0;
       items.push(...woven);
@@ -849,7 +874,7 @@ export async function fetchReviewQueue(limit: number = REVIEW_QUEUE_SIZE): Promi
       if (items.length >= limit) break;
       if (taken.has(dc.concept_id)) continue;
       const item = pickFor(dc);
-      if (item) { items.push(item); taken.add(dc.concept_id); }
+      if (item) { items.push(item); taken.add(dc.concept_id); usedDrills.add(item.drill.id); }
     }
   }
 
@@ -876,6 +901,7 @@ const DUE_COMP = 0.6;
 async function memoryWideDue(
   want: number,
   excluded: Set<string>,
+  flagged: Set<string> = new Set(),
 ): Promise<ReviewQueueItem[]> {
   const userId = await nodeUserId();
   const now = new Date();
@@ -948,11 +974,19 @@ async function memoryWideDue(
   const byId = new Map((rows.data ?? []).map((r) => [r.concept_id as string, r]));
 
   const items: ReviewQueueItem[] = [];
-  const authored = await authoredItemsFor(due.map((d) => d.id)).catch(() => new Map<string, ReviewQueueItem>());
+  // Flagged cards are skipped HERE, before the count — filtering the
+  // returned list afterwards (as before) silently shortened the queue by
+  // every flagged card the memory track happened to pick.
+  const authored = await authoredItemsFor(due.map((d) => d.id), flagged).catch(() => new Map<string, ReviewQueueItem>());
   const bank = await bankItemsFor(due.filter((d) => !authored.has(d.id)).map((d) => d.id), "memdue-");
   for (const d of due) {
     if (items.length >= want) break;
-    const item = authored.get(d.id) ?? bank.get(d.id) ?? await synthChoiceItem(byId.get(d.id), "memdue");
+    const fromBank = bank.get(d.id);
+    let item = authored.get(d.id) ?? (fromBank && !flagged.has(fromBank.drill.id) ? fromBank : undefined) ?? null;
+    if (!item) {
+      const synth = await synthChoiceItem(byId.get(d.id), "memdue");
+      item = synth && !flagged.has(synth.drill.id) ? synth : null;
+    }
     if (item) items.push(item);
   }
   return items;
@@ -1001,7 +1035,7 @@ function clipForPrompt(raw: string, budget = 380): string | null {
  *  tjekbar). Returnerer ét ReviewQueueItem pr. koncept der HAR et. Synth-kort
  *  er fallback, aldrig førstevalg — et forfattet drill med facit, hints og
  *  solution_md slår altid "hvilket begreb beskrives her?". */
-async function authoredItemsFor(conceptIds: string[]): Promise<Map<string, ReviewQueueItem>> {
+async function authoredItemsFor(conceptIds: string[], flagged: Set<string> = new Set()): Promise<Map<string, ReviewQueueItem>> {
   const out = new Map<string, ReviewQueueItem>();
   if (!conceptIds.length) return out;
   const links = await supabasePublic.from("lr_unit_concept")
@@ -1025,7 +1059,7 @@ async function authoredItemsFor(conceptIds: string[]): Promise<Map<string, Revie
       for (const group of content.practice) {
         const groupCovers = group.concept_ids.includes(cid);
         const drill = group.drills.find((dr) =>
-          (groupCovers || (dr.concept_ids?.includes(cid) ?? false)) && dr.answer_type !== "text");
+          (groupCovers || (dr.concept_ids?.includes(cid) ?? false)) && dr.answer_type !== "text" && !flagged.has(dr.id));
         if (drill) {
           out.set(cid, { drill, group, archetype: group.archetype, conceptId: cid, unitId: uid });
           break;
@@ -1037,6 +1071,33 @@ async function authoredItemsFor(conceptIds: string[]): Promise<Map<string, Revie
   return out;
 }
 
+
+/** One card per concept id, through the fallback chain the memory-wide track
+ *  uses (authored drill in any covering unit → drill bank → synthesised
+ *  choice card), never a flagged card. Same id prefixes as memoryWideDue, so a
+ *  flag set on a card from either track holds on both. */
+async function resolveFallbackItems(conceptIds: string[], flagged: Set<string>): Promise<Map<string, ReviewQueueItem>> {
+  const out = new Map<string, ReviewQueueItem>();
+  if (!conceptIds.length) return out;
+  const authored = await authoredItemsFor(conceptIds, flagged).catch(() => new Map<string, ReviewQueueItem>());
+  for (const [cid, item] of authored) out.set(cid, item);
+  let rest = conceptIds.filter((id) => !out.has(id));
+  for (let i = 0; i < rest.length; i += 40) {
+    const bank = await bankItemsFor(rest.slice(i, i + 40), "memdue-");
+    for (const [cid, item] of bank) if (!flagged.has(item.drill.id)) out.set(cid, item);
+  }
+  rest = conceptIds.filter((id) => !out.has(id));
+  if (rest.length) {
+    const rows = await supabasePublic.from("lr_concept")
+      .select("concept_id, t_id, title, description").in("concept_id", rest);
+    const byId = new Map((rows.data ?? []).map((r) => [r.concept_id as string, r]));
+    await Promise.all(rest.map(async (cid) => {
+      const item = await synthChoiceItem(byId.get(cid), "memdue").catch(() => null);
+      if (item && !flagged.has(item.drill.id)) out.set(cid, item);
+    }));
+  }
+  return out;
+}
 
 /** Claude-forfattede drills fra lr_concept_drill_bank, via primer-drills-
  *  funktionen (som genererer manglende én gang og cacher). Fail-open: enhver
