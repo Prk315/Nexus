@@ -23,7 +23,10 @@ import SpriteText from "three-spritetext";
 import { MIN_EVIDENCE, type LearnGraph, type LearnNode } from "./data";
 import { LR, clamp01, courseHue, heatColor, mixHex, type Lens } from "./palette";
 import { graphKey, layoutInWorker, readLayout, writeLayout } from "../graphlayout";
-import { MergedLayer, splitRgba } from "./mergedLayer";
+
+/** v2: the first worker layout (2026-11-30) was tuned for speed and came out
+ *  different — a new slot so no device keeps showing it from cache. */
+const LAYOUT_SLOT = "observatory-v2";
 
 const NODE_REL_SIZE = 3;
 /** Always-on labels above this importance → 60 nodes today (9 c1 + 38 c2 + 13 c3). */
@@ -235,22 +238,21 @@ export function Map3D({
   }, [graph]);
 
   // ── Layout off the main thread (2026-11-30). The simulation over ~5.4k
-  // concepts cost 40–200 ms per tick in the render loop: the page sat at
-  // ~3 fps for 15 s+ after every load, after a multi-second freeze. Now the
-  // same forces run in a worker (@nexus/core/graphlayout) and the map draws
-  // every node PINNED (fx/fy/fz): first at seeds around its course anchor, then
-  // at the worker's result, which is cached so the next visit starts finished.
+  // concepts cost 40–200 ms a tick in the render loop: a multi-second freeze,
+  // then ~3 fps for 15 s+. The worker (@nexus/core/graphlayout) runs the SAME
+  // simulation — d3's own start positions, these forces, the same tick count —
+  // and the map draws every node PINNED at the result, cached per device. Only
+  // on a device's first load do nodes wait at seeds around their course anchor.
   const layoutKey = useMemo(
-    () => graphKey(graph.nodes.map((n) => n.id), graph.links.length, "obs"),
+    () => graphKey(graph.nodes.map((n) => n.id), graph.links.length),
     [graph],
   );
   const pinned = useRef<{ graph: LearnGraph | null; final: boolean }>({ graph: null, final: false });
-  const [layoutRev, setLayoutRev] = useState(0);
 
   // Keyed on LearnGraph identity ONLY — a fresh object literal every render
   // would rebuild every node object on every keystroke elsewhere.
   const graphData = useMemo(() => {
-    const cached = readLayout("observatory", layoutKey, graph.nodes.length);
+    const cached = readLayout(LAYOUT_SLOT, layoutKey, graph.nodes.length);
     const perCourse = new Map<number, number>();
     for (const n of graph.nodes) perCourse.set(n.courseId ?? -1, (perCourse.get(n.courseId ?? -1) ?? 0) + 1);
     graph.nodes.forEach((n: any, i) => {
@@ -258,7 +260,6 @@ export function Map3D({
       if (cached) {
         x = cached[3 * i]; y = cached[3 * i + 1]; z = cached[3 * i + 2];
       } else {
-        // seed: a ball around the course's anchor, sized to the course
         const a = anchors.get(n.courseId ?? -1) ?? ANCHOR_FALLBACK;
         const r = 24 * Math.cbrt(perCourse.get(n.courseId ?? -1) ?? 1) * Math.cbrt(Math.random());
         const u = Math.random() * 2 - 1, t = Math.random() * 2 * Math.PI, k = Math.sqrt(1 - u * u);
@@ -270,31 +271,29 @@ export function Map3D({
     return { nodes: graph.nodes, links: graph.links };
   }, [graph, layoutKey, anchors]);
 
-  // No cached layout → the worker lays it out from the seeds, then the map
-  // moves every node to its place in one pinned tick and frames it again.
   useEffect(() => {
     if (pinned.current.graph !== graph || pinned.current.final) return;
     const nodes = graph.nodes as any[];
-    const anchorList = [...new Set(nodes.map((n) => n.courseId ?? -1))].map((c) => {
-      const a = anchors.get(c) ?? ANCHOR_FALLBACK;
-      return [c, a.x, a.y, a.z] as [number, number, number, number];
-    });
+    const groups = [...new Set(nodes.map((n) => n.courseId ?? -1))];
     const job = layoutInWorker({
-      nodes: nodes.map((n) => ({ id: n.id, group: n.courseId ?? -1, x: n.x, y: n.y, z: n.z })),
+      // no x/y/z: d3 seeds them itself, as it did in the render loop
+      nodes: nodes.map((n) => ({ id: n.id, group: n.courseId ?? -1 })),
       links: graph.links.map((l: any) => ({ source: idOf(l.source), target: idOf(l.target) })),
-      // the forces this map always used: charge −55, springs 34, anchor 0.035, decay 0.35
-      charge: -55, linkDistance: 34, anchors: anchorList, anchorStrength: ANCHOR_STRENGTH,
-      velocityDecay: 0.35, ticks: 200, alphaEnd: 0.005,
+      charge: -55, linkDistance: 34, velocityDecay: 0.35,
+      anchors: groups.map((c) => { const a = anchors.get(c) ?? ANCHOR_FALLBACK; return [c, a.x, a.y, a.z]; }),
+      anchorStrength: ANCHOR_STRENGTH,
+      // warm-up 80 + the ~50 cool-down ticks the render loop reached in its
+      // 15 s cooldownTime on this Mac — the map he was used to
+      ticks: 130,
     });
     let alive = true;
     job.result.then((pos) => {
       if (!alive) return;
       nodes.forEach((n, i) => { n.x = n.fx = pos[3 * i]; n.y = n.fy = pos[3 * i + 1]; n.z = n.fz = pos[3 * i + 2]; });
       pinned.current.final = true;
-      writeLayout("observatory", layoutKey, pos);
+      writeLayout(LAYOUT_SLOT, layoutKey, pos);
       fittedFor.current = null; // frame the real layout once it lands
       fgRef.current?.d3ReheatSimulation?.();
-      setLayoutRev((r) => r + 1);
     }).catch((e) => console.error("[learn] map layout worker failed", e));
     return () => { alive = false; job.cancel(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -343,11 +342,10 @@ export function Map3D({
         retryId = setTimeout(applyForces, 50);
         return;
       }
-      // Every node is pinned and the worker already ran charge + the course
-      // anchors (the anchor force is load-bearing there: courses share no
-      // prereq edges, so pure charge sends them to infinity). Here the charge
-      // would only burn the main thread; the link force stays because it is
-      // what resolves link ends to node objects.
+      // Every node is pinned; the worker ran charge −55, springs 34 and the
+      // course anchors (load-bearing there: courses share no prereq edges, so
+      // pure charge sends them to infinity). Here charge would only burn the
+      // main thread; the link force stays to resolve link ends to node objects.
       fg.d3Force("charge", null);
       fg.d3Force("center", null);
       fg.d3ReheatSimulation();
@@ -408,10 +406,9 @@ export function Map3D({
       const hl = isHl(n);
       const wantsLabel = n.importance >= LABEL_IMPORTANCE_MIN;
       const wantsGlow = !hl && glowTest(n, lens);
-      // Always an object, never the default sphere: spheres are the merged
-      // layer's (one InstancedMesh). An empty Group costs no draw call.
+      if (!wantsLabel && !wantsGlow && !hl) return undefined;
+
       const group = new THREE.Group();
-      if (!wantsLabel && !wantsGlow && !hl) return group;
       const radius = radiusFor(n, lens, hl);
 
       if (hl) {
@@ -481,13 +478,9 @@ export function Map3D({
   }, [active, highlightIds, nodeThreeObject]);
 
   // Hover label, imperative — putting hoveredId in nodeThreeObject's deps
-  // would regenerate every node object on every mouse move. The spheres are
-  // the merged layer's, so the hit test is a raycast on its InstancedMesh.
-  const hoveredId = useRef<string | null>(null);
+  // would regenerate all 1067 objects on every mouse move.
   const onNodeHover = useCallback(
     (raw: any) => {
-      if ((raw?.id ?? null) === hoveredId.current) return;
-      hoveredId.current = raw?.id ?? null;
       // tear down the previous hover sprite first
       clearHoverSprite();
       if (!raw) {
@@ -495,17 +488,19 @@ export function Map3D({
         return;
       }
       document.body.style.cursor = "pointer";
-      const host = fgRef.current?.scene?.() as THREE.Object3D | undefined;
+      // __threeObj is semi-private but stable (three-forcegraph dist:262,1090).
+      // The guard is what makes it safe: if a future version renames it, hover
+      // labels silently stop and nothing crashes.
+      const host = (raw as any).__threeObj as THREE.Object3D | undefined;
       if (!host) return; // graceful: no label, no crash
       const s = new SpriteText(truncate(raw.title, 48));
-      s.position.set(raw.x ?? 0, raw.y ?? 0, raw.z ?? 0);
       s.textHeight = 6;
       s.color = LR.fg;
       s.backgroundColor = "rgba(255,255,255,0.85)";
       s.padding = 2;
       s.borderRadius = 2;
       s.material.depthTest = false; // hover label always on top
-      s.position.y += radiusFor(raw as LearnNode, lens, isHl(raw as LearnNode)) + 7;
+      s.position.y = radiusFor(raw as LearnNode, lens, isHl(raw as LearnNode)) + 7;
       host.add(s);
       hoverRef.current = s;
     },
@@ -540,7 +535,7 @@ export function Map3D({
     (n: any) => courseFilter === "all" || n.courseId === courseFilter,
     [courseFilter],
   );
-  const linkInFilter = useCallback(
+  const linkVisibility = useCallback(
     (l: any) => {
       if (courseFilter === "all") return true;
       const s = typeof l.source === "object" && l.source !== null
@@ -553,64 +548,6 @@ export function Map3D({
     },
     [courseFilter, graph],
   );
-  // react-force-graph draws only the selected node's links (wide, coloured,
-  // arrowed); every other link is a line in the merged layer.
-  const linkVisibility = useCallback(
-    (l: any) => isTouching(l, selectedId) && linkInFilter(l),
-    [selectedId, linkInFilter],
-  );
-
-  // ── Merged layer: every sphere + every untouched link in two draw calls.
-  const layer = useRef<MergedLayer | null>(null);
-  useEffect(() => {
-    const fg = fgRef.current;
-    if (!ready || !fg?.scene) return;
-    const m = new MergedLayer(graph.nodes, graph.links as any);
-    fg.scene().add(m.group);
-    layer.current = m;
-    return () => { fg.scene().remove(m.group); m.dispose(); layer.current = null; };
-  }, [graph, ready]);
-  useEffect(() => {
-    const [linkCol, linkAlpha] = splitRgba(LR.link);
-    layer.current?.update({
-      color: (n) => nodeColor(n),
-      radius: (n) => radiusFor(n, lens, isHl(n)),
-      visible: (n) => courseFilter === "all" || n.courseId === courseFilter,
-      linkShown: (l) => !isTouching(l, selectedId) && linkInFilter(l),
-      linkColor: linkCol,
-      // a 1 px line reads heavier than the 0.5-unit cylinders it replaces
-      linkOpacity: linkAlpha * 0.6,
-    });
-  }, [graph, ready, lens, isHl, nodeColor, courseFilter, selectedId, linkInFilter, layoutRev]);
-
-  // Pointer → the merged spheres: hover label, click to select, background
-  // click to clear. A drag (orbit) is not a click.
-  const ray = useMemo(() => new THREE.Raycaster(), []);
-  const pickAt = useCallback((clientX: number, clientY: number): LearnNode | null => {
-    const fg = fgRef.current, el = hostRef.current, m = layer.current;
-    if (!fg?.camera || !el || !m) return null;
-    const r = el.getBoundingClientRect();
-    ray.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), fg.camera());
-    return m.pick(ray);
-  }, [ray]);
-  const hoverFrame = useRef(0);
-  const down = useRef<{ x: number; y: number } | null>(null);
-  const onPointerMove = (e: React.PointerEvent) => {
-    if (hoverFrame.current || e.buttons) return;
-    const { clientX, clientY } = e;
-    hoverFrame.current = requestAnimationFrame(() => {
-      hoverFrame.current = 0;
-      onNodeHover(pickAt(clientX, clientY));
-    });
-  };
-  const onPointerDown = (e: React.PointerEvent) => { down.current = { x: e.clientX, y: e.clientY }; };
-  const onPointerUp = (e: React.PointerEvent) => {
-    const d = down.current;
-    down.current = null;
-    if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return;
-    const n = pickAt(e.clientX, e.clientY);
-    onSelect(n ? n.id : null);
-  };
 
   // ── Camera re-fit on filter change: hiding a constellation leaves the
   // camera parked where the FULL graph fit — a filtered subset can sit
@@ -685,11 +622,11 @@ export function Map3D({
     fgRef.current?.zoomToFit(600, 90);
   }, [graph]);
 
+  const handleNodeClick = useCallback((n: any) => onSelect(n.id), [onSelect]);
+  const handleBackgroundClick = useCallback(() => onSelect(null), [onSelect]);
 
   return (
-    <div ref={hostRef} className="learn-map"
-         onPointerMove={onPointerMove} onPointerDown={onPointerDown} onPointerUp={onPointerUp}
-         onPointerLeave={() => onNodeHover(null)}>
+    <div ref={hostRef} className="learn-map">
       {!webglOk ? (
         <FallbackPanel />
       ) : size.w > 1 ? (
@@ -710,7 +647,7 @@ export function Map3D({
             nodeVal={nodeVal}
             nodeColor={nodeColor}
             nodeThreeObject={nodeThreeObject as any}
-            nodeThreeObjectExtend={false}
+            nodeThreeObjectExtend={true}
             nodeVisibility={nodeVisibility}
             linkVisibility={linkVisibility}
             linkColor={linkColor}
@@ -723,6 +660,9 @@ export function Map3D({
             cooldownTicks={2} // pinned: a tick only moves objects to their fx/fy/fz
             d3VelocityDecay={0.35}
             enableNodeDrag={false} // read-only surface; dragging reheats a 1067-node sim
+            onNodeClick={handleNodeClick}
+            onNodeHover={onNodeHover}
+            onBackgroundClick={handleBackgroundClick}
             onEngineStop={handleEngineStop}
           />
         </MapErrorBoundary>

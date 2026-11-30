@@ -8,8 +8,10 @@
  * Review/Vault observatory). Here it runs in a worker; the caller draws the
  * graph pinned at the result (see ./index.ts).
  *
- * Forces are parameters, so each map keeps its own look: charge, link
- * distance, and a pull of every node toward its group's anchor point.
+ * Forces, start positions and tick count are parameters and each map passes
+ * exactly what its render loop used (same d3 defaults otherwise), so the map
+ * looks as it did — only the work moved. (A first version tuned ticks/theta
+ * and flattened the seeds for speed; the graphs came out denser and flat.)
  */
 import { forceLink, forceManyBody, forceSimulation } from "d3-force-3d";
 import type { LayoutRequest } from "./types";
@@ -29,9 +31,9 @@ self.onmessage = (e: MessageEvent<LayoutRequest>) => {
     for (const n of pulled) {
       const a = anchors.get(n.group);
       if (!a) continue;
-      n.vx! += (a.x - n.x) * k;
-      n.vy! += (a.y - n.y) * k;
-      n.vz! += (a.z - n.z) * k;
+      n.vx! += (a.x - n.x!) * k;
+      n.vy! += (a.y - n.y!) * k;
+      n.vz! += (a.z - n.z!) * k;
     }
   }, { initialize: (nn: SimNode[]) => { pulled = nn; } });
 
@@ -42,12 +44,10 @@ self.onmessage = (e: MessageEvent<LayoutRequest>) => {
     .force("charge", charge)
     .force("anchor", anchor)
     .velocityDecay(r.velocityDecay ?? 0.4)
-    // alpha 1 → r.alphaEnd over r.ticks (d3's default spends 300 ticks)
-    .alphaDecay(1 - Math.pow(r.alphaEnd ?? 0.01, 1 / r.ticks))
     .stop();
   for (let i = 0; i < r.ticks; i++) sim.tick();
 
   const out = new Float32Array(ns.length * 3);
-  ns.forEach((n, i) => { out[3 * i] = n.x; out[3 * i + 1] = n.y; out[3 * i + 2] = n.z; });
+  ns.forEach((n, i) => { out[3 * i] = n.x!; out[3 * i + 1] = n.y!; out[3 * i + 2] = n.z!; });
   (self as unknown as Worker).postMessage(out, [out.buffer]);
 };
