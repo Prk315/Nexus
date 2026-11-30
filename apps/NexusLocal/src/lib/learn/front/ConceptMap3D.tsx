@@ -16,6 +16,7 @@ import ForceGraph3D, { type ForceGraphMethods } from "react-force-graph-3d";
 import SpriteText from "three-spritetext";
 import * as THREE from "three";
 import type { PerfState } from "../pensum/pensumData";
+import { graphKey, layoutInWorker, readLayout, writeLayout, type LayoutRequest } from "@nexus/core/graphlayout";
 
 export interface CMNode {
   id: string;
@@ -116,30 +117,148 @@ function useSize<T extends HTMLElement>() {
 
 const relSize = (n: GNode, base: number) => Math.cbrt(0.6 + 1.6 * n.weight) * base;
 
+/** The big graph in two draw calls instead of ~15 000. react-force-graph gives
+ *  every node a Mesh and every link a Line, so 5.4k concepts + their prereqs
+ *  meant one WebGL draw per object per frame — measured 3–5 fps, 350 ms
+ *  frames, even after the layout had settled. Plain nodes become ONE
+ *  InstancedMesh and all links ONE LineSegments, moved along on each engine
+ *  tick; only nodes that carry a ring or a label keep their own object. */
+class Merged {
+  readonly group = new THREE.Group();
+  private mesh: THREE.InstancedMesh;
+  private lines: THREE.LineSegments;
+  private m = new THREE.Matrix4();
+  private q = new THREE.Quaternion();
+  private v = new THREE.Vector3();
+  private sc = new THREE.Vector3();
+  constructor(readonly nodes: GNode[], readonly links: { source: unknown; target: unknown }[], private base: number) {
+    this.mesh = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(1, 8, 6),
+      new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.95 }),
+      nodes.length,
+    );
+    const col = new THREE.Color();
+    nodes.forEach((n, i) => this.mesh.setColorAt(i, col.set(SPHERE[n.state])));
+    this.mesh.frustumCulled = false;
+    const pos = new Float32Array(links.length * 6);
+    const colors = new Float32Array(links.length * 6);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    this.lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.5 }));
+    this.lines.frustumCulled = false;
+    this.group.add(this.lines, this.mesh);
+  }
+  /** colours depend on the link's ends, which the simulation resolves to objects */
+  private coloured = false;
+  sync() {
+    this.nodes.forEach((n, i) => {
+      const r = relSize(n, this.base);
+      this.m.compose(this.v.set(n.x ?? 0, n.y ?? 0, n.z ?? 0), this.q, this.sc.set(r, r, r));
+      this.mesh.setMatrixAt(i, this.m);
+    });
+    this.mesh.instanceMatrix.needsUpdate = true;
+    const pos = this.lines.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const colAttr = this.lines.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const c = new THREE.Color();
+    this.links.forEach((l, i) => {
+      const a = l.source as GNode, b = l.target as GNode;
+      if (typeof a !== "object" || typeof b !== "object") return;
+      pos.setXYZ(2 * i, a.x ?? 0, a.y ?? 0, a.z ?? 0);
+      pos.setXYZ(2 * i + 1, b.x ?? 0, b.y ?? 0, b.z ?? 0);
+      if (!this.coloured) {
+        c.set(heatCol(Math.max(a.heat ?? 0, b.heat ?? 0)));
+        colAttr.setXYZ(2 * i, c.r, c.g, c.b); colAttr.setXYZ(2 * i + 1, c.r, c.g, c.b);
+      }
+    });
+    if (!this.coloured && this.links.every((l) => typeof l.source === "object")) {
+      this.coloured = true; colAttr.needsUpdate = true;
+    }
+    pos.needsUpdate = true;
+  }
+  /** the plain node under a ray, for the hover title */
+  pick(ray: THREE.Raycaster): GNode | null {
+    const hit = ray.intersectObject(this.mesh, false)[0];
+    return hit?.instanceId != null ? this.nodes[hit.instanceId] : null;
+  }
+  dispose() {
+    this.mesh.geometry.dispose(); (this.mesh.material as THREE.Material).dispose();
+    this.lines.geometry.dispose(); (this.lines.material as THREE.Material).dispose();
+  }
+}
+
 export default function ConceptMap3D({ nodes, links, labels = [], clustered = false, onNodeClick, ariaLabel }: Props) {
   const [box, size] = useSize<HTMLDivElement>();
   const fg = useRef<ForceGraphMethods<GNode> | undefined>(undefined);
   const settled = useRef(false);
   const ticks = useRef(0);
+  const merged = useRef<Merged | null>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; title: string } | null>(null);
   const big = nodes.length > 400;
   const base = big ? 1.6 : 3.2;
 
   // the card's aspect in coarse steps — a new step re-packs the clusters
   const aspect = clustered && size.w && size.h ? Math.round((size.w / size.h) * 4) / 4 : 1;
+  // the big clustered graph is laid out in a worker and drawn pinned (layout.worker.ts)
+  const offload = big && clustered;
 
-  const { data, centers } = useMemo(() => {
-    settled.current = false;
-    ticks.current = 0;
+  const seed = useMemo(() => {
     const centers = clustered
       ? packCenters([...new Set(nodes.map((n) => n.group ?? 0))].map((id) => ({
           id, n: nodes.filter((n) => (n.group ?? 0) === id).length,
           first: labels.some((l) => l.group === id && l.strong),
         })), aspect)
       : null;
-    const gnodes: GNode[] = nodes.map((n) => {
+    // seeds spread evenly over each course's disc, so the graph already reads
+    // as its clusters while the worker refines the layout
+    const pos = nodes.map((n) => {
       const c = centers?.get(n.group ?? 0);
-      const j = () => (Math.random() - 0.5) * (c ? c.r : 40);
-      return { ...n, x: (c?.x ?? 0) + j(), y: (c?.y ?? 0) + j(), z: j() };
+      if (!c) { const j = () => (Math.random() - 0.5) * 40; return [j(), j(), j()] as const; }
+      const r = 0.8 * c.r * Math.sqrt(Math.random()), t = Math.random() * 2 * Math.PI;
+      return [c.x + r * Math.cos(t), c.y + r * Math.sin(t), (Math.random() - 0.5) * 0.3 * c.r] as const;
+    });
+    return { centers, pos };
+  }, [nodes, labels, clustered, aspect]);
+
+  const layoutKey = useMemo(
+    () => (offload ? graphKey(nodes.map((n) => n.id), links.length, String(aspect)) : ""),
+    [offload, nodes, links, aspect],
+  );
+  const [layout, setLayout] = useState<{ key: string; pos: Float32Array } | null>(null);
+  const done = layout?.key === layoutKey ? layout.pos : null;
+
+  // cached layout, else lay it out in a worker (from the seed positions)
+  useEffect(() => {
+    if (!offload || done) return;
+    const cached = readLayout("overblik", layoutKey, nodes.length);
+    if (cached) { setLayout({ key: layoutKey, pos: cached }); return; }
+    // same forces the map used in the render loop: weak charge, short springs,
+    // a pull toward each course's disc with z flattened
+    const req: LayoutRequest = {
+      nodes: nodes.map((n, i) => ({ id: n.id, group: n.group ?? 0, x: seed.pos[i][0], y: seed.pos[i][1], z: seed.pos[i][2] })),
+      links,
+      charge: -6, distanceMax: 40, theta: 1.2, linkDistance: 6,
+      anchors: [...(seed.centers?.values() ?? [])].map((c) => [c.id, c.x, c.y, 0]),
+      anchorStrength: 0.12,
+      ticks: 120, alphaEnd: 0.02,
+    };
+    const job = layoutInWorker(req);
+    job.result
+      .then((pos) => { setLayout({ key: layoutKey, pos }); writeLayout("overblik", layoutKey, pos); })
+      .catch((e) => console.error("[learn] graph layout worker failed", e));
+    return job.cancel;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offload, layoutKey, seed]);
+
+  const { data, centers } = useMemo(() => {
+    settled.current = false;
+    ticks.current = 0;
+    const { centers } = seed;
+    const gnodes: GNode[] = nodes.map((n, i) => {
+      const x = done ? done[3 * i] : seed.pos[i][0];
+      const y = done ? done[3 * i + 1] : seed.pos[i][1];
+      const z = done ? done[3 * i + 2] : seed.pos[i][2];
+      return offload ? { ...n, x, y, z, fx: x, fy: y, fz: z } : { ...n, x, y, z };
     });
     const byId = new Map(gnodes.map((n) => [n.id, n]));
     for (const l of labels) {
@@ -153,12 +272,19 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
       }
     }
     return { data: { nodes: gnodes, links: links.map((l) => ({ ...l })) }, centers };
-  }, [nodes, links, labels, clustered, aspect]);
+  }, [seed, done, offload, nodes, links, labels]);
 
   // forces: weak charge, short springs, and (big graph) a pull toward each course's disc
   useEffect(() => {
     const g = fg.current;
     if (!g) return;
+    if (offload) {
+      // pinned: the worker already ran these forces; the link force stays only
+      // because it is what resolves link ends to node objects
+      g.d3Force("charge", null);
+      g.d3Force("center", null);
+      return;
+    }
     const charge = g.d3Force("charge");
     charge?.strength?.((n: GNode) => (n.isLabel ? 0 : big ? -6 : -22));
     charge?.distanceMax?.(big ? 40 : 120);
@@ -178,7 +304,7 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
       }, { initialize: (nodes: unknown[]) => { ns = nodes as GNode[]; } });
       g.d3Force("cluster", pull);
     }
-  }, [data, centers, big, size.w > 0]);
+  }, [data, centers, big, offload, size.w > 0]);
 
   // zoomToFit frames a box the orbit can swing through, so it lands loose.
   // Frame the settled nodes head-on instead: centre on their box, back off
@@ -199,10 +325,11 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
       + (hi.z - lo.z) * 0.5;
     g.cameraPosition({ x: c.x, y: c.y, z: c.z + dist }, c, 500);
   };
-  const onStop = () => { settled.current = true; fit(); };
+  const onStop = () => { merged.current?.sync(); settled.current = true; fit(); };
   // frame while it settles too — with four WebGL cards the cool-down takes
   // seconds, and the default camera starts far out
   const onTick = () => {
+    merged.current?.sync();
     if (settled.current) return;
     const t = ++ticks.current;
     if (t === 1 || t % 25 === 0) fit(); // tick 1 = right after the warm-up ticks
@@ -215,6 +342,47 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size.w, size.h]);
+
+  // big graph: plain nodes + all links as two merged objects (see Merged)
+  const plain = (n: GNode) => !n.isLabel && !n.ring && !n.label;
+  useEffect(() => {
+    const g = fg.current;
+    if (!big || !g || !size.w) return;
+    const m = new Merged(data.nodes.filter(plain), data.links, base);
+    m.sync();
+    g.scene().add(m.group);
+    merged.current = m;
+    return () => { g.scene().remove(m.group); m.dispose(); merged.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, big, base, size.w > 0]);
+
+  // a card scrolled out of view stops drawing
+  useEffect(() => {
+    const el = box.current, g = fg.current;
+    if (!el || !g) return;
+    const io = new IntersectionObserver(([e]) => {
+      if (e.isIntersecting) g.resumeAnimation(); else g.pauseAnimation();
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [size.w > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // hover title for the merged nodes (react-force-graph only knows its own objects)
+  const ray = useMemo(() => new THREE.Raycaster(), []);
+  const frame = useRef(0);
+  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!merged.current || frame.current) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      const g = fg.current, m = merged.current;
+      if (!g || !m) return;
+      ray.setFromCamera(new THREE.Vector2((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1), g.camera());
+      const n = m.pick(ray);
+      setHover(n ? { x, y, title: n.title } : null);
+    });
+  };
 
   // the concept map drifts until touched
   useEffect(() => {
@@ -231,7 +399,12 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
   }, [size.w, big]);
 
   return (
-    <div ref={box} role="img" aria-label={ariaLabel} className="absolute inset-0">
+    <div ref={box} role="img" aria-label={ariaLabel} className="absolute inset-0"
+         onPointerMove={big ? onMove : undefined} onPointerLeave={() => setHover(null)}>
+      {hover && (
+        <div className="pointer-events-none absolute z-10 max-w-[260px] -translate-x-1/2 -translate-y-[calc(100%+10px)] rounded-md bg-[#1A1A24]/90 px-2 py-1 text-[11px] font-medium text-white"
+             style={{ left: hover.x, top: hover.y }}>{hover.title}</div>
+      )}
       {size.w > 0 && (
         <ForceGraph3D
           ref={fg}
@@ -246,6 +419,8 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
           nodeVal={(n: GNode) => (n.isLabel ? 0.0001 : 0.6 + 1.6 * n.weight)}
           nodeColor={(n: GNode) => SPHERE[n.state]}
           nodeOpacity={0.95}
+          nodeVisibility={(n: GNode) => !big || !plain(n)}
+          linkVisibility={!big}
           nodeResolution={big ? 6 : 14}
           nodeLabel={(n: GNode) => (n.isLabel ? "" : n.title)}
           nodeThreeObjectExtend={(n: GNode) => !n.isLabel}
@@ -269,8 +444,8 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
           linkOpacity={big ? 0.5 : 0.7}
           linkWidth={0}
           enableNodeDrag={false}
-          warmupTicks={big ? 40 : 60}
-          cooldownTicks={big ? 160 : 200}
+          warmupTicks={offload ? 0 : 60}
+          cooldownTicks={offload ? 1 : 200}
           onEngineStop={onStop}
           onEngineTick={onTick}
           onNodeClick={(n: GNode) => { if (!n.isLabel) onNodeClick?.(n.id); }}
