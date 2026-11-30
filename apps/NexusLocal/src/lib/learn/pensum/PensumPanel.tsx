@@ -11,7 +11,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import {
-  CONCEPT_MODULE, NODE_H, NODE_W, PENSUM_COURSES, fetchPensum, layoutPensum,
+  CONCEPT_MODULE, NODE_H, NODE_W, fetchPensum, layoutPensum,
   type PensumConcept, type PensumCourse, type PensumData, type PerfState,
 } from "./pensumData";
 
@@ -40,13 +40,10 @@ function wrap(title: string, max = 21): string[] {
   return lines.map((l) => (l.length > max ? l.slice(0, max - 1) + "…" : l));
 }
 
-export function PensumPanel() {
-  const [course, setCourse] = useState<PensumCourse>(() => {
-    try {
-      const k = localStorage.getItem("nl-pensum-course");
-      return PENSUM_COURSES.find((c) => c.key === k) ?? PENSUM_COURSES[0];
-    } catch { return PENSUM_COURSES[0]; }
-  });
+/** One course's pensum: summary, week graph and week list. Lives on that
+ *  course's page under Courses (2026-11-30) — the old Pensum tab with its own
+ *  AADS/HQP/HPPS switch is gone; Courses is the switch now. */
+export function PensumCourseView({ course }: { course: PensumCourse }) {
   const [data, setData] = useState<PensumData | null | undefined>(undefined);
   const [hover, setHover] = useState<string | null>(null);
 
@@ -54,30 +51,15 @@ export function PensumPanel() {
     let alive = true;
     setData(undefined);
     setHover(null);
+    if (course.pending) return;
     fetchPensum(course)
       .then((d) => { if (alive) setData(d); })
       .catch((e) => { console.error("[learn] pensum fetch failed", e); if (alive) setData(null); });
     return () => { alive = false; };
   }, [course]);
 
-  const pick = (c: PensumCourse) => {
-    setCourse(c);
-    try { localStorage.setItem("nl-pensum-course", c.key); } catch { /* per-device */ }
-  };
-
   return (
     <section className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        {PENSUM_COURSES.map((c) => (
-          <button key={c.key} onClick={() => pick(c)}
-            className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-              c.key === course.key ? "bg-[#1A1A24] text-white" : "bg-white text-[#6E6E78] hover:text-[#1A1A24]"}`}>
-            {c.label}
-          </button>
-        ))}
-        <span className="ml-1 text-xs text-[#9A9AA8]">{course.title} · pensum fra kursusmappen</span>
-      </div>
-
       {course.pending && (
         <Card><p className="text-sm text-[#6E6E78]">{course.pending} Strukturen er klar — ugerne bygges, så snart mappen er der.</p></Card>
       )}
