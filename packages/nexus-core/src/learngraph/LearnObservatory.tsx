@@ -38,6 +38,35 @@ export interface LearnObservatoryProps {
   highlightLabel?: string;
   /** Rendered over the bottom-centre of the map (e.g. a Start-review button). */
   footer?: ReactNode;
+  /** Whether the HUD (course chips · lenses · legend) starts open. Either
+   *  way it can be toggled; Vault keeps the default (open), NexusLocal's
+   *  Review page starts it hidden so the graph is the page. */
+  hudDefaultOpen?: boolean;
+  /** localStorage key remembering this surface's HUD choice per device.
+   *  Omit to start from `hudDefaultOpen` on every mount. */
+  hudStorageKey?: string;
+}
+
+/** Sliders glyph for the HUD toggle — inline so nexus-core needs no icon lib. */
+function ControlsIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden fill="none"
+      stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <path d="M2 4h7M13 4h1M2 12h1M7 12h7" />
+      <circle cx="11" cy="4" r="1.8" />
+      <circle cx="5" cy="12" r="1.8" />
+    </svg>
+  );
+}
+
+function readHudOpen(key: string | undefined, fallback: boolean): boolean {
+  if (!key) return fallback;
+  try {
+    const v = localStorage.getItem(key);
+    return v === "1" ? true : v === "0" ? false : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 type LoadStatus = "loading" | "ready" | "error";
@@ -128,7 +157,14 @@ function LensLegend({ lens }: { lens: Lens }) {
 
 export function LearnObservatory({
   client, active, highlightIds = null, highlightLabel, footer,
+  hudDefaultOpen = true, hudStorageKey,
 }: LearnObservatoryProps) {
+  const [hudOpen, setHudOpenState] = useState(() => readHudOpen(hudStorageKey, hudDefaultOpen));
+  const setHudOpen = useCallback((open: boolean) => {
+    setHudOpenState(open);
+    if (!hudStorageKey) return;
+    try { localStorage.setItem(hudStorageKey, open ? "1" : "0"); } catch { /* per-device convenience */ }
+  }, [hudStorageKey]);
   const [graph, setGraph] = useState<LearnGraph | null>(null);
   const [status, setStatus] = useState<LoadStatus>("loading");
   const [error, setError] = useState<string | null>(null);
@@ -247,6 +283,27 @@ export function LearnObservatory({
         highlightIds={highlightIds}
       />
 
+      {!hudOpen && (
+        <button
+          className="learn-hud-toggle"
+          onClick={() => setHudOpen(true)}
+          title="Show map controls"
+          aria-label="Show map controls"
+          aria-expanded={false}
+        >
+          <ControlsIcon />
+          Controls
+          {/* A hidden filter must not be invisible: name the course it narrows to. */}
+          {courseFilter !== "all" && (
+            <span className="learn-hud-toggle-filter" style={{ "--chip": courseHue(courseFilter) } as React.CSSProperties}>
+              <span className="learn-chip-dot" />
+              {shortTitle(graph.courses.find((c) => c.cId === courseFilter)?.title ?? "")}
+            </span>
+          )}
+        </button>
+      )}
+
+      {hudOpen && (
       <div className="learn-hud">
         <div className="learn-hud-row learn-courses">
           <button
@@ -297,14 +354,25 @@ export function LearnObservatory({
               minute: "2-digit",
             })}
           </span>
-          <button
-            className="learn-refresh"
-            title="Reload from Supabase (restarts the layout)"
-            onClick={refresh}
-            disabled={status !== "ready"}
-          >
-            ↻
-          </button>
+          <span className="learn-meta-actions">
+            <button
+              className="learn-refresh"
+              title="Reload from Supabase (restarts the layout)"
+              onClick={refresh}
+              disabled={status !== "ready"}
+            >
+              ↻
+            </button>
+            <button
+              className="learn-refresh"
+              title="Hide map controls"
+              aria-label="Hide map controls"
+              aria-expanded={true}
+              onClick={() => setHudOpen(false)}
+            >
+              <ControlsIcon />
+            </button>
+          </span>
         </div>
 
         <LensLegend lens={lens} />
@@ -318,6 +386,7 @@ export function LearnObservatory({
           </div>
         )}
       </div>
+      )}
 
       {footer && <div className="learn-footer">{footer}</div>}
 

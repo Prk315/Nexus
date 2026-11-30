@@ -14,5 +14,6 @@ export interface LearnModeProps {
 }
 
 export function LearnMode({ active }: LearnModeProps) {
-  return <LearnObservatory client={supabase} active={active} />;
+  // HUD starts open as it always has; the toggle's choice sticks per device.
+  return <LearnObservatory client={supabase} active={active} hudStorageKey="vault-learn-hud-open" />;
 }

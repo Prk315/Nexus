@@ -70,6 +70,10 @@ export default function ReviewGraphPage() {
         active={!sessionOpen}
         highlightIds={highlightIds}
         highlightLabel={highlightLabel}
+        // The graph is the page: the HUD (chips · lenses · legend) starts
+        // hidden behind a "Controls" pill, and the choice sticks per device.
+        hudDefaultOpen={false}
+        hudStorageKey="nl-review-hud-open"
         footer={<StartReview queue={queue} onStart={() => setSessionOpen(true)} />}
       />
       {sessionOpen && (
