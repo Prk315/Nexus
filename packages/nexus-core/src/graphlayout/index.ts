@@ -26,19 +26,30 @@ export function graphKey(ids: readonly string[], linkCount: number, extra = ""):
   return `${(h >>> 0).toString(36)}:${ids.length}:${linkCount}${extra ? `:${extra}` : ""}`;
 }
 
-/** One cached layout per map (`slot`); a different key (the graph changed) misses. */
+/** Up to KEEP cached layouts per map (`slot`), one per graph+shape key — the
+ *  Overblik map keys on the card's aspect, so a different window size must
+ *  not throw away the layout for the usual one. Oldest goes first. */
+const KEEP = 4;
+
+function indexOf(slot: string): string[] {
+  try { return JSON.parse(localStorage.getItem(`graphlayout:${slot}:index`) ?? "[]") as string[]; } catch { return []; }
+}
+
 export function readLayout(slot: string, key: string, n: number): Float32Array | null {
   try {
-    const raw = localStorage.getItem(`graphlayout:${slot}`);
+    const raw = localStorage.getItem(`graphlayout:${slot}:${key}`);
     if (!raw) return null;
-    const v = JSON.parse(raw) as { key: string; pos: number[] };
-    return v.key === key && v.pos.length === 3 * n ? Float32Array.from(v.pos) : null;
+    const pos = JSON.parse(raw) as number[];
+    return pos.length === 3 * n ? Float32Array.from(pos) : null;
   } catch { return null; }
 }
 
 export function writeLayout(slot: string, key: string, pos: Float32Array): void {
   try {
-    localStorage.setItem(`graphlayout:${slot}`,
-      JSON.stringify({ key, pos: Array.from(pos, (v) => Math.round(v * 10) / 10) }));
+    localStorage.removeItem(`graphlayout:${slot}`); // the one-entry format before this
+    const keys = [key, ...indexOf(slot).filter((k) => k !== key)];
+    for (const old of keys.slice(KEEP)) localStorage.removeItem(`graphlayout:${slot}:${old}`);
+    localStorage.setItem(`graphlayout:${slot}:${key}`, JSON.stringify(Array.from(pos, (v) => Math.round(v * 10) / 10)));
+    localStorage.setItem(`graphlayout:${slot}:index`, JSON.stringify(keys.slice(0, KEEP)));
   } catch { /* quota — the next visit just lays it out again */ }
 }

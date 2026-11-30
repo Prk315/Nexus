@@ -288,7 +288,13 @@ export default function ConceptMap3D({ nodes, links, labels = [], clustered = fa
 
   return (
     <div ref={box} role="img" aria-label={ariaLabel} className="absolute inset-0">
-      {size.w > 0 && (
+      {/* The big map is drawn only once its real layout is there: the seeds
+          it starts from looked like a different, uglier graph for the 10–30 s
+          the worker takes on a device's first load. */}
+      {offload && !done && (
+        <div className="absolute inset-0 flex items-center justify-center text-[11.5px] text-[#85858F]">Lægger grafen ud…</div>
+      )}
+      {size.w > 0 && (!offload || done) && (
         <ForceGraph3D
           ref={fg}
           width={size.w}

@@ -140,7 +140,8 @@ function HeaderBox({ weeks, cur, pensum, ov, deadlines, right }: {
   pensum: Pensum; ov: OverblikData | null | undefined; deadlines: DL; right?: React.ReactNode;
 }) {
   const dl = Array.isArray(deadlines) ? deadlines : [];
-  const firstExam = dl.find((d) => d.exam && !d.done)?.due ?? BLOCK.examMonday;
+  // the first exam from today on — a past exam row nobody ticked off read as "0 d"
+  const firstExam = dl.find((d) => d.exam && !d.done && d.inDays >= 0)?.due ?? BLOCK.examMonday;
   const pc = BUILT.flatMap((c) => pensum[c.key]?.concepts ?? []);
   const pensumReady = BUILT.every((c) => pensum[c.key] !== undefined);
   const graphNodes = ov?.graph.nodes ?? [];
