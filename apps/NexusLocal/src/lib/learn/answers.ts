@@ -88,12 +88,35 @@ function normalizeDecimal(raw: string): string {
   return raw.replace(/(\d),(\d)/g, "$1.$2");
 }
 
+/** A facit rounded to 3+ decimals ("udregn … (3 decimaler)", 4.667 for 14/3)
+ *  also accepts any answer that is at least as precise and rounds to it —
+ *  "14/3", "4.6667". An exact fraction marked wrong against its own rounding
+ *  is how the k-means bank cards got flagged "wrong" (2026-11-15). Less
+ *  precise answers ("4.67") still fail, and a short facit like 0.5 is taken
+ *  as exact, so 0.49 never passes for 0.5. */
+function matchesRoundedTarget(userRaw: string, userFrac: Frac, target: number | string): boolean {
+  const t = String(target).trim();
+  const m = t.match(/^-?\d+\.(\d+)$/);
+  if (!m || m[1].length < 3) return false;
+  const places = m[1].length;
+  const raw = userRaw.trim();
+  const userDecimals = raw.match(/^-?\d*\.(\d+)$/)?.[1].length;
+  const isFraction = /^-?\d+\s*\/\s*\d+$/.test(raw);
+  if (!isFraction && (userDecimals ?? 0) < places) return false;
+  const value = userFrac.n / userFrac.d;
+  const scale = 10 ** places;
+  return Math.round(value * scale) === Math.round(Number(t) * scale);
+}
+
 /** Whitespace-tolerant exact comparison of a raw user string against a numeric/string target. */
 function numbersEqual(userRaw: string, target: number | string): boolean {
   userRaw = normalizeDecimal(userRaw);
   const userFrac = parseFraction(userRaw);
   const targetFrac = typeof target === "number" ? fracFromNumber(target) : parseFraction(String(target));
-  if (userFrac && targetFrac) return fracEqual(userFrac, targetFrac);
+  if (userFrac && targetFrac) {
+    if (fracEqual(userFrac, targetFrac)) return true;
+    return matchesRoundedTarget(userRaw, userFrac, target);
+  }
   // Fallback for anything that didn't parse as an exact rational (shouldn't
   // happen for authored numeric content, but keeps this from hard-failing).
   const uf = parseFloat(userRaw.trim());
