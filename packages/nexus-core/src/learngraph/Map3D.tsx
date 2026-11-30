@@ -251,8 +251,12 @@ export function Map3D({
 
   // Keyed on LearnGraph identity ONLY — a fresh object literal every render
   // would rebuild every node object on every keystroke elsewhere.
+  const cached = useMemo(() => readLayout(LAYOUT_SLOT, layoutKey, graph.nodes.length), [layoutKey, graph]);
+  const [laidOut, setLaidOut] = useState<LearnGraph | null>(null);
+  // The map is drawn only once its real layout is there — the seeds looked
+  // like a different, uglier graph for the 10–30 s the worker takes.
+  const layoutReady = !!cached || laidOut === graph;
   const graphData = useMemo(() => {
-    const cached = readLayout(LAYOUT_SLOT, layoutKey, graph.nodes.length);
     const perCourse = new Map<number, number>();
     for (const n of graph.nodes) perCourse.set(n.courseId ?? -1, (perCourse.get(n.courseId ?? -1) ?? 0) + 1);
     graph.nodes.forEach((n: any, i) => {
@@ -269,7 +273,7 @@ export function Map3D({
     });
     pinned.current = { graph, final: !!cached };
     return { nodes: graph.nodes, links: graph.links };
-  }, [graph, layoutKey, anchors]);
+  }, [graph, cached, anchors]);
 
   useEffect(() => {
     if (pinned.current.graph !== graph || pinned.current.final) return;
@@ -292,8 +296,7 @@ export function Map3D({
       nodes.forEach((n, i) => { n.x = n.fx = pos[3 * i]; n.y = n.fy = pos[3 * i + 1]; n.z = n.fz = pos[3 * i + 2]; });
       pinned.current.final = true;
       writeLayout(LAYOUT_SLOT, layoutKey, pos);
-      fittedFor.current = null; // frame the real layout once it lands
-      fgRef.current?.d3ReheatSimulation?.();
+      setLaidOut(graph); // mounts the map, already at its final positions
     }).catch((e) => console.error("[learn] map layout worker failed", e));
     return () => { alive = false; job.cancel(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -629,6 +632,9 @@ export function Map3D({
     <div ref={hostRef} className="learn-map">
       {!webglOk ? (
         <FallbackPanel />
+      ) : !layoutReady ? (
+        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center",
+                      color: LR.fgSoft, fontSize: 13 }}>Lægger kortet ud…</div>
       ) : size.w > 1 ? (
         <MapErrorBoundary fallback={<FallbackPanel />}>
           <ForceGraph3D
