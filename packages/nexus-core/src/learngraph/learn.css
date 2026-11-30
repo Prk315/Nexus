@@ -223,3 +223,19 @@
   transform: translateX(-50%); width: min(420px, calc(100% - 28px));
   pointer-events: none; }
 .learn-footer > * { pointer-events: auto; }
+
+/* ── HUD toggle (2026-11-30). Collapsed, the HUD becomes one small pill in
+   its corner; open, the same glyph sits beside ↻ to put it away. ── */
+.learn-meta-actions { display: inline-flex; gap: 6px; }
+.learn-hud-toggle { position: absolute; top: 14px; left: 14px; z-index: 3;
+  display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+  height: 34px; padding: 0 12px; border-radius: 10px;
+  background: var(--lr-panel); border: 1px solid var(--lr-border);
+  backdrop-filter: blur(10px); box-shadow: 0 4px 16px rgba(26,26,36,0.08);
+  color: var(--lr-fg-soft); font-size: 12.5px; font-weight: 500;
+  transition: background var(--lr-dur) var(--lr-ease), color var(--lr-dur) var(--lr-ease); }
+.learn-hud-toggle:hover { background: var(--lr-panel-solid); color: var(--lr-fg); }
+.learn-hud-toggle-filter { display: inline-flex; align-items: center; gap: 5px;
+  margin-left: 2px; padding-left: 8px; border-left: 1px solid var(--lr-border);
+  color: var(--lr-fg); }
+.learn-hud-toggle-filter .learn-chip-dot { background: var(--chip); }
