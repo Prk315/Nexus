@@ -113,7 +113,7 @@ create table if not exists lr_exercise_prereq (
 -- concepts, and how much of each is linked. week NULL = course-wide material.
 create or replace view lr_course_material_scale with (security_invoker = true) as
 with w as (
-  select s.c_id, sw.week, s.source_id,
+  select s.c_id, sw.week, s.source_id, s.role,
          coalesce(sw.page_to - sw.page_from + 1, s.pages) as pages
   from lr_source s join lr_source_week sw using (source_id)
 ), concepts as (
@@ -123,7 +123,9 @@ with w as (
 )
 select c.c_id, x.week,
   (select count(distinct source_id) from w where w.c_id = c.c_id and w.week is not distinct from x.week) as sources,
-  (select coalesce(sum(pages), 0)   from w where w.c_id = c.c_id and w.week is not distinct from x.week) as pages,
+  -- teaching pages only: an overlay slide deck duplicating its handout is role 'reference'
+  (select coalesce(sum(pages), 0) from w where w.c_id = c.c_id and w.week is not distinct from x.week
+       and w.role not in ('reference', 'excluded')) as pages,
   (select count(*) from lr_source_section ss join lr_source s using (source_id)
      where s.c_id = c.c_id and ss.week is not distinct from x.week) as sections,
   (select count(*) from lr_exercise e join lr_source s using (source_id)
@@ -133,7 +135,9 @@ select c.c_id, x.week,
        and exists (select 1 from lr_exercise_concept ec where ec.exercise_id = e.exercise_id)) as exercises_linked,
   (select count(*) from concepts k where k.c_id = c.c_id and k.week is not distinct from x.week) as concepts,
   (select count(*) from concepts k where k.c_id = c.c_id and k.week is not distinct from x.week
-       and exists (select 1 from lr_section_concept sc where sc.concept_id = k.concept_id)) as concepts_located
+       and exists (select 1 from lr_section_concept sc where sc.concept_id = k.concept_id)) as concepts_located,
+  (select coalesce(sum(pages), 0) from w where w.c_id = c.c_id and w.week is not distinct from x.week
+       and w.role in ('reference', 'excluded')) as pages_reference
 from (select distinct c_id from lr_source) c
 cross join lateral (
   select week from lr_source_week sw join lr_source s using (source_id) where s.c_id = c.c_id
