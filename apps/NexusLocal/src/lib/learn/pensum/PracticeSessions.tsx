@@ -4,7 +4,8 @@
  * after reading the course's DAG (`lr_practice_brief`). Read-only here: the
  * session's focus, status, and per concept the role it was chosen for and the
  * level it is trained at. Concept titles come from the pensum the page already
- * loaded.
+ * loaded. An L4 session (above the course) also lists what it takes from
+ * beyond the curriculum (`plan.beyond`) — never plan items, so never evidence.
  *
  * Honesty as elsewhere in Learn: a failed fetch says so; no sessions says how
  * to start one — never an empty box that looks like "nothing to practise".
@@ -20,7 +21,7 @@ interface Session {
   slug: string;
   status: string;
   created_at: string;
-  plan: { focus?: string; rung?: string; minutes?: number; items?: Item[] };
+  plan: { focus?: string; rung?: string; minutes?: number; items?: Item[]; beyond?: string[] };
   artifact: { projects?: string[] } | null;
 }
 
@@ -88,6 +89,11 @@ export function PracticeSessions({ courseKey, concepts }: { courseKey: string; c
                   {[s.plan.rung, s.plan.minutes ? `${s.plan.minutes} min` : null,
                     s.artifact?.projects?.length ? s.artifact.projects.join(", ") : null].filter(Boolean).join(" · ")}
                 </div>
+                {s.plan.beyond && s.plan.beyond.length > 0 && (
+                  <div className="mt-1 text-[11px] text-[#6E6E78]">
+                    ud over pensum: {s.plan.beyond.join(" · ")}
+                  </div>
+                )}
                 <ul className="mt-1 flex flex-wrap gap-1.5">
                   {items.map((it) => (
                     <li key={it.concept_id} title={it.rationale}
