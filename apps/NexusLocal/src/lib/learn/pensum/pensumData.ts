@@ -177,8 +177,10 @@ export async function fetchPensum(course: PensumCourse): Promise<PensumData> {
   };
   const dojoOf = (n: number) => (dojo.data ?? [])
     .filter((d) => {
-      const ids: string[] = [...((d.concepts as { mastered?: string[] })?.mastered ?? []),
-                             ...((d.concepts as { stretch?: string[] })?.stretch ?? [])];
+      // Any concept list counts: archetype projects carry {mastered, stretch},
+      // /practice session projects {targets, support}.
+      const ids: string[] = Object.values((d.concepts ?? {}) as Record<string, unknown>)
+        .flatMap((v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []));
       return ids.some((id) => id.startsWith(`cw-${course.key}-w${String(n).padStart(2, "0")}-`));
     })
     .map((d) => ({ project: d.project as string, title: (d.title as string) ?? null,

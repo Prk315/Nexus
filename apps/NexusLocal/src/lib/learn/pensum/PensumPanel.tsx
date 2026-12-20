@@ -14,6 +14,7 @@ import {
   CONCEPT_MODULE, NODE_H, NODE_W, fetchPensum, layoutPensum,
   type PensumConcept, type PensumCourse, type PensumData, type PerfState,
 } from "./pensumData";
+import { PracticeSessions } from "./PracticeSessions";
 
 export const STATUS: Record<PerfState, { color: string; tint: string; glyph: string; label: string }> = {
   good:    { color: "#0ca30c", tint: "#0ca30c1f", glyph: "✓", label: "sidder" },
@@ -77,6 +78,7 @@ export function PensumCourseView({ course }: { course: PensumCourse }) {
           <Summary concepts={data.concepts} />
           <Graph data={data} hover={hover} setHover={setHover} />
           <WeekList data={data} course={course} />
+          <PracticeSessions courseKey={course.key} concepts={data.concepts} />
         </>
       )}
     </section>
