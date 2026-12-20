@@ -209,10 +209,31 @@ function Graph({ data, hover, setHover }: {
               ))}
             </ul>
           )}
-          {hc.source && <div className="mt-1.5 text-[10px] text-[#9A9AA8]">Kilde: {hc.source}</div>}
+          {(data.bridges[hc.id] ?? []).length > 0 && (
+            <div className="mt-2 border-t border-black/[0.06] pt-1.5 text-[#6E6E78]">
+              <span className="mr-1 rounded bg-[#EBEAE5] px-1 py-px text-[10px] font-semibold text-[#1A1A24]">
+                {data.bridges[hc.id][0].label}
+              </span>
+              Bygger på: {data.bridges[hc.id].map((b) => b.title).join(" · ")}
+            </div>
+          )}
+          {hc.source && <SourceLine source={hc.source} />}
         </div>
       )}
      </div>
+    </div>
+  );
+}
+
+/** `gh:<owner>/<repo>@<sha>:<path>` = taken from the course's GitHub repo (HPPS);
+ *  shown as a tag + the path, so repo-sourced concepts read apart from book ones. */
+function SourceLine({ source }: { source: string }) {
+  const gh = source.match(/^gh:([^@]+)@([0-9a-f]+):(.*)$/);
+  if (!gh) return <div className="mt-1.5 text-[10px] text-[#9A9AA8]">Kilde: {source}</div>;
+  return (
+    <div className="mt-1.5 text-[10px] text-[#9A9AA8]">
+      <span className="mr-1 rounded bg-[#0E7490]/10 px-1 py-px font-semibold text-[#0E7490]">GitHub</span>
+      {gh[3]}
     </div>
   );
 }

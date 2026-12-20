@@ -4,7 +4,10 @@
  *
  * Curriculum = what is in the course folder. Each course has its OWN
  * `lr_course` ("AADS — pensum" c16, "HQP — pensum" c17, "HPPS — pensum" c18),
- * one `lr_topic` per week ("AADS W01"), concepts `cw-<course>-wNN-<slug>`.
+ * one `lr_topic` per week ("AADS W01"), concepts `<prefix>-wNN-<slug>` — `cw-aads`,
+ * `cw-hqp`, and plain `hpps` for HPPS (built 2026-12-19 from the public course
+ * repo; its concepts may take Modern C `mc-*` concepts as prerequisites, shown
+ * as "ModC" bridges, never as nodes of the week graph).
  * Deliberately separate from the book paths in courses.ts (CLRS `ad-*`, the
  * HQP-book `hqp-*`, Modern C) — those stay on the Kursus tab.
  *
@@ -21,6 +24,8 @@ export const CONCEPT_MODULE = "https://claude.ai/artifact/S6hEV5gKZG7SkvcYJWnVGf
 export interface PensumCourse {
   key: "aads" | "hqp" | "hpps";
   cId: number;
+  /** Concept-id namespace: `<prefix>-wNN-<slug>`. */
+  prefix: string;
   label: string;
   title: string;
   /** No course folder yet — infrastructure only. */
@@ -28,10 +33,9 @@ export interface PensumCourse {
 }
 
 export const PENSUM_COURSES: PensumCourse[] = [
-  { key: "aads", cId: 16, label: "AADS", title: "Advanced Algorithms and Data Structures" },
-  { key: "hqp", cId: 17, label: "HQP", title: "Hybrid Quantum Programming" },
-  { key: "hpps", cId: 18, label: "HPPS", title: "High Performance Programming and Systems",
-    pending: "Venter på den nye kursusmappe." },
+  { key: "aads", cId: 16, prefix: "cw-aads", label: "AADS", title: "Advanced Algorithms and Data Structures" },
+  { key: "hqp", cId: 17, prefix: "cw-hqp", label: "HQP", title: "Hybrid Quantum Programming" },
+  { key: "hpps", cId: 18, prefix: "hpps", label: "HPPS", title: "High Performance Programming and Systems" },
 ];
 
 export type PerfState = "good" | "mixed" | "lacking" | "unknown";
@@ -62,9 +66,14 @@ export interface PensumWeek {
   dojo: { project: string; title: string | null; status: string; level: string | null }[];
 }
 
+/** A prerequisite from another Learn path (HPPS → Modern C), keyed in
+ *  `PensumData.bridges` by the course concept that builds on it. */
+export interface BridgePrereq { id: string; title: string; label: string; }
+
 export interface PensumData {
   concepts: PensumConcept[];
   edges: [string, string][];   // [prereq, dependent]
+  bridges: Record<string, BridgePrereq[]>;
   weeks: PensumWeek[];
 }
 
@@ -86,7 +95,7 @@ export function weekOfTopic(title: string): number | null {
 }
 
 export async function fetchPensum(course: PensumCourse): Promise<PensumData> {
-  const pref = `cw-${course.key}-%`;
+  const pref = `${course.prefix}-%`;
   const topics = await supabasePublic.from("lr_topic").select("t_id,title").eq("c_id", course.cId);
   if (topics.error) throw topics.error;
   const tIds = (topics.data ?? []).map((t) => t.t_id as number);
@@ -141,9 +150,24 @@ export async function fetchPensum(course: PensumCourse): Promise<PensumData> {
   }).sort((a, b) => a.week - b.week || a.id.localeCompare(b.id));
 
   const known = new Set(concepts.map((c) => c.id));
-  const edges = (es.data ?? [])
-    .map((e) => [e.prereq_id as string, e.concept_id as string] as [string, string])
-    .filter(([a, b]) => known.has(a) && known.has(b));
+  const allEdges = (es.data ?? [])
+    .map((e) => [e.prereq_id as string, e.concept_id as string] as [string, string]);
+  const edges = allEdges.filter(([a, b]) => known.has(a) && known.has(b));
+
+  // Prereqs outside the course (HPPS → Modern C `mc-*`) are not week-graph
+  // nodes; they ride along on the concept that builds on them.
+  const outside = allEdges.filter(([a, b]) => !known.has(a) && known.has(b));
+  const bridges: Record<string, BridgePrereq[]> = {};
+  if (outside.length) {
+    const ids = [...new Set(outside.map(([a]) => a))];
+    const t = await supabasePublic.from("lr_concept").select("concept_id,title").in("concept_id", ids);
+    if (t.error) throw t.error;
+    const title = new Map((t.data ?? []).map((r) => [r.concept_id as string, r.title as string]));
+    for (const [a, b] of outside) {
+      if (!title.has(a)) continue; // dangling: say nothing rather than invent
+      (bridges[b] ??= []).push({ id: a, title: title.get(a)!, label: a.startsWith("mc-") ? "ModC" : a.split("-")[0] });
+    }
+  }
 
   const weekNums = [...new Set(concepts.map((c) => c.week))].sort((a, b) => a - b);
   const lessonOf = (n: number) => {
@@ -157,12 +181,12 @@ export async function fetchPensum(course: PensumCourse): Promise<PensumData> {
       // /practice session projects {targets, support}.
       const ids: string[] = Object.values((d.concepts ?? {}) as Record<string, unknown>)
         .flatMap((v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []));
-      return ids.some((id) => id.startsWith(`cw-${course.key}-w${String(n).padStart(2, "0")}-`));
+      return ids.some((id) => id.startsWith(`${course.prefix}-w${String(n).padStart(2, "0")}-`));
     })
     .map((d) => ({ project: d.project as string, title: (d.title as string) ?? null,
                    status: d.status as string, level: (d.level as string) ?? null }));
 
-  return { concepts, edges, weeks: weekNums.map((n) => ({ week: n, lesson: lessonOf(n), dojo: dojoOf(n) })) };
+  return { concepts, edges, bridges, weeks: weekNums.map((n) => ({ week: n, lesson: lessonOf(n), dojo: dojoOf(n) })) };
 }
 
 // ── layout: weeks are horizontal bands stacked top→bottom; inside a week,
