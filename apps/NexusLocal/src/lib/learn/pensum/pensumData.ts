@@ -181,7 +181,7 @@ export async function fetchPensum(course: PensumCourse): Promise<PensumData> {
       // /practice session projects {targets, support}.
       const ids: string[] = Object.values((d.concepts ?? {}) as Record<string, unknown>)
         .flatMap((v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []));
-      return ids.some((id) => id.startsWith(`cw-${course.key}-w${String(n).padStart(2, "0")}-`));
+      return ids.some((id) => id.startsWith(`${course.prefix}-w${String(n).padStart(2, "0")}-`));
     })
     .map((d) => ({ project: d.project as string, title: (d.title as string) ?? null,
                    status: d.status as string, level: (d.level as string) ?? null }));
