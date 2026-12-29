@@ -25,7 +25,7 @@ export interface PushResult { more: boolean; chunks: Chunk[]; timedOut: boolean 
 // Python-siden af REPL'en. Ingen backslashes her: strengen lever inde i en
 // JS-streng inde i en TS-template.
 const SETUP_PY = [
-  "import code, codeop, sys, rlcompleter, traceback",
+  "import code, codeop, sys, rlcompleter, traceback, linecache",
   // Pyodide installs its own sys.excepthook, and then InteractiveConsole hands
   // it the FULL traceback — code.py's runcode frame included, which python3
   // never prints. Format it ourselves from the user's first frame.
@@ -34,6 +34,20 @@ const SETUP_PY = [
   "        t, v, tb = sys.exc_info()",
   "        sys.last_type, sys.last_value, sys.last_traceback = t, v, tb",
   "        self.write(''.join(traceback.format_exception(t, v, tb.tb_next if tb else None)))",
+  "    def showsyntaxerror(self, filename=None, **kw):",
+  "        t, v, tb = sys.exc_info()",
+  "        sys.last_type, sys.last_value, sys.last_traceback = t, v, tb",
+  // codeop re-raises with offset 0, which drops the caret; plain compile()
+  // still knows the column, so ask it once more.
+  "        if not getattr(v, 'offset', None) and _last[0] is not None:",
+  "            try:",
+  "                compile(_last[0] + chr(10), v.filename or '<stdin>', 'single')",
+  "            except SyntaxError as e2:",
+  "                if e2.offset:",
+  "                    t, v = type(e2), e2",
+  "            except Exception:",
+  "                pass",
+  "        self.write(''.join(traceback.format_exception_only(t, v)))",
   "_con = _Console({'__name__': '__main__', '__doc__': None})",
   "_cmp = rlcompleter.Completer(_con.locals)",
   "def _more(src):",
@@ -41,8 +55,17 @@ const SETUP_PY = [
   "        return codeop.compile_command(src, '<stdin>', 'single') is None",
   "    except (SyntaxError, OverflowError, ValueError):",
   "        return False",
+  // Every input gets its own name in linecache, exactly like 3.13's REPL —
+  // that is what lets a traceback print the offending line and its ~~^^
+  // markers (Python 3.12 computes them but has no source for '<stdin>').
+  "_n = [0]",
+  "_last = [None]",
   "def _run(src):",
-  "    _con.runsource(src, '<stdin>', 'single')",
+  "    name = '<python-input-%d>' % _n[0]",
+  "    _n[0] += 1",
+  "    _last[0] = src",
+  "    linecache.cache[name] = (len(src), None, [l + chr(10) for l in src.split(chr(10))], name)",
+  "    _con.runsource(src, name, 'single')",
   "def _complete(text):",
   "    out = []",
   "    for i in range(300):",

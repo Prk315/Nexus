@@ -17,6 +17,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { pyBanner, pyComplete, pyPush, pyReset, type Chunk } from "./pySession";
+import { ErrText, HlCode } from "./pyHighlight";
 
 type LineKind = "in" | "out" | "err" | "info" | "sys";
 interface Line { kind: LineKind; text: string }
@@ -68,6 +69,12 @@ export function PyTerminal() {
   const draft = useRef("");
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const hlRef = useRef<HTMLDivElement>(null);
+  // The highlighted copy sits under a transparent <input>; when a long line
+  // scrolls the input sideways, the copy has to follow.
+  const syncHl = () => requestAnimationFrame(() => {
+    if (hlRef.current && inputRef.current) hlRef.current.style.transform = `translateX(${-inputRef.current.scrollLeft}px)`;
+  });
   const coarse = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)")?.matches;
 
   const setLines = (f: (l: Line[]) => Line[]) => setLinesState((prev) => { const n = f(prev).slice(-MAX_LINES); term.lines = n; return n; });
@@ -204,7 +211,8 @@ export function PyTerminal() {
         {lines.map((l, i) => (
           <div key={i} className={`whitespace-pre-wrap break-words ${color[l.kind]}`}>
             {l.kind === "in"
-              ? <><span className="text-[#9D9DF5]">{l.text.slice(0, 4)}</span>{l.text.slice(4)}</>
+              ? <><span className="text-[#9D9DF5]">{l.text.slice(0, 4)}</span><HlCode text={l.text.slice(4)} /></>
+              : l.kind === "err" ? <ErrText text={l.text} />
               : l.text || "\u00a0"}
           </div>
         ))}
@@ -214,12 +222,17 @@ export function PyTerminal() {
           {busy
             ? <span className="text-white/40">{term.booted ? "" : "starter Python…"}<span className="ml-0.5 inline-block h-[1.05em] w-[0.55em] translate-y-[2px] animate-pulse bg-white/50" /></span>
             : <span className="text-[#9D9DF5]">{buf.length ? PS2 : PS1}</span>}
-          <input ref={inputRef} value={busy ? "" : input} readOnly={busy}
-            onChange={(e) => { setInput(e.target.value); hIdx.current = null; }}
-            onKeyDown={onKeyDown} onPaste={onPaste}
-            spellCheck={false} autoCapitalize="off" autoCorrect="off" autoComplete="off" enterKeyHint="send"
-            aria-label="Python-prompt"
-            className={`min-w-0 flex-1 bg-transparent p-0 font-mono text-[13px] text-[#E8E6E3] outline-none ${busy ? "caret-transparent" : "caret-[#E8E6E3]"}`} />
+          <div className="relative min-w-0 flex-1 overflow-hidden">
+            <div ref={hlRef} aria-hidden className="pointer-events-none absolute inset-y-0 left-0 whitespace-pre font-mono text-[13px] text-[#E8E6E3]">
+              {!busy && <HlCode text={input} />}
+            </div>
+            <input ref={inputRef} value={busy ? "" : input} readOnly={busy}
+              onChange={(e) => { setInput(e.target.value); hIdx.current = null; syncHl(); }}
+              onKeyDown={(e) => { onKeyDown(e); syncHl(); }} onKeyUp={syncHl} onSelect={syncHl} onScroll={syncHl} onPaste={onPaste}
+              spellCheck={false} autoCapitalize="off" autoCorrect="off" autoComplete="off" enterKeyHint="send"
+              aria-label="Python-prompt"
+              className={`relative w-full bg-transparent p-0 font-mono text-[13px] text-transparent outline-none selection:bg-white/20 ${busy ? "caret-transparent" : "caret-[#E8E6E3]"}`} />
+          </div>
         </div>
       </div>
       {coarse && (
