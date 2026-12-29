@@ -7,15 +7,16 @@
  * pills og skygger aldrig for baren).
  *
  * Calc er artefaktets parser portet 1:1 (calcCore.js — ingen eval; parseren
- * er sikkerheden). Python er en PERSISTENT Pyodide-worker (pySession.ts):
- * variabler overlever mellem kørsler; Stop nulstiller hele sessionen.
+ * er sikkerheden). Python er en terminal (PyTerminal.tsx) over en PERSISTENT
+ * Pyodide-REPL (pySession.ts): variabler overlever mellem kørsler, ^C/genstart
+ * nulstiller hele sessionen.
  * Åben/lukket + fane huskes i localStorage som ren per-enheds-convenience.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 // @ts-expect-error — bevidst utypet 1:1-port af artefaktets parser
 import { calcRun } from "./calcCore.js";
-import { pyRun, pyReset } from "./pySession";
+import { PyTerminal } from "./PyTerminal";
 
 type Tab = "calc" | "py";
 
@@ -32,10 +33,6 @@ export function ToolDock() {
   const [calcSrc, setCalcSrc] = useState<string>(() => {
     try { return localStorage.getItem("nl-tooldock-calc") ?? ""; } catch { return ""; }
   });
-  const [pyIn, setPyIn] = useState("");
-  const [pyLog, setPyLog] = useState<Array<{ kind: "in" | "out" | "err"; text: string }>>([]);
-  const [pyBusy, setPyBusy] = useState(false);
-  const logRef = useRef<HTMLDivElement>(null);
 
   const set = (next: Partial<{ open: boolean; tab: Tab }>) =>
     setState((prev) => {
@@ -48,24 +45,6 @@ export function ToolDock() {
     try { localStorage.setItem("nl-tooldock-calc", calcSrc); } catch { /* ok */ }
   }, [calcSrc]);
 
-  useEffect(() => {
-    logRef.current?.scrollTo(0, logRef.current.scrollHeight);
-  }, [pyLog]);
-
-  async function runPy() {
-    const code = pyIn.trim();
-    if (!code || pyBusy) return;
-    setPyBusy(true);
-    setPyLog((l) => [...l, { kind: "in", text: code }]);
-    setPyIn("");
-    const r = await pyRun(code);
-    setPyLog((l) => [
-      ...l,
-      ...(r.out ? [{ kind: "out" as const, text: r.out }] : []),
-      ...(r.err ? [{ kind: "err" as const, text: r.err }] : []),
-    ]);
-    setPyBusy(false);
-  }
 
   const pill = "rounded-full px-3 py-1.5 text-xs font-semibold shadow-[0_1px_6px_rgba(0,0,0,0.12)]";
 
@@ -104,35 +83,8 @@ export function ToolDock() {
               />
             </div>
           ) : (
-            <div className="flex h-full flex-col gap-2 p-3">
-              <div ref={logRef} className="flex-1 overflow-y-auto rounded-xl bg-black/[0.04] p-3 font-mono text-[13px] leading-relaxed">
-                {pyLog.length === 0 && (
-                  <div className="text-black/40">Persistent Python-session (numpy m.fl. hentes ved import). Stop nulstiller alle variabler.</div>
-                )}
-                {pyLog.map((e, i) => (
-                  <div key={i} className={e.kind === "err" ? "text-rose-700" : e.kind === "in" ? "text-black/50" : ""}>
-                    {e.kind === "in" ? "» " : ""}{e.text}
-                  </div>
-                ))}
-                {pyBusy && <div className="text-black/40">kører…</div>}
-              </div>
-              <div className="flex gap-2">
-                <textarea
-                  value={pyIn}
-                  onChange={(e) => setPyIn(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.shiftKey)) { e.preventDefault(); runPy(); } }}
-                  spellCheck={false}
-                  rows={2}
-                  placeholder="Python — ⇧⏎ kører"
-                  className="flex-1 resize-none rounded-xl border border-black/10 bg-white p-2.5 font-mono text-[13px] text-[#1A1A24] outline-none placeholder:text-black/35"
-                />
-                <div className="flex flex-col gap-1.5">
-                  <button onClick={runPy} disabled={pyBusy}
-                    className="rounded-lg bg-[#1A1A24] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">Kør</button>
-                  <button onClick={() => { pyReset(); setPyBusy(false); setPyLog((l) => [...l, { kind: "err", text: "— session nulstillet —" }]); }}
-                    className="rounded-lg border border-black/15 px-3 py-1.5 text-xs font-medium text-[#1A1A24]/70">Stop</button>
-                </div>
-              </div>
+            <div className="h-full p-3">
+              <PyTerminal />
             </div>
           )}
         </div>
