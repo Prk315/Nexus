@@ -94,6 +94,21 @@ export function weekOfTopic(title: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** PostgREST caps every response at 1000 rows and says nothing: HPPS passed 1000
+ *  prereq edges and the bare select silently dropped the rest. Page with a stable
+ *  order until a short page. `make` must build a FRESH query each call. */
+const PAGE = 1000;
+type Page = { data: Record<string, unknown>[] | null; error: unknown };
+async function allRows(make: () => { range: (from: number, to: number) => PromiseLike<Page> }): Promise<Page> {
+  const data: Record<string, unknown>[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const r = await make().range(from, from + PAGE - 1);
+    if (r.error) return { data: null, error: r.error };
+    data.push(...(r.data ?? []));
+    if ((r.data ?? []).length < PAGE) return { data, error: null };
+  }
+}
+
 export async function fetchPensum(course: PensumCourse): Promise<PensumData> {
   const pref = `${course.prefix}-%`;
   const topics = await supabasePublic.from("lr_topic").select("t_id,title").eq("c_id", course.cId);
@@ -103,14 +118,16 @@ export async function fetchPensum(course: PensumCourse): Promise<PensumData> {
 
   const [cs, es, ev, mem, les, dojo] = await Promise.all([
     tIds.length
-      ? supabasePublic.from("lr_concept")
+      ? allRows(() => supabasePublic.from("lr_concept")
           .select("concept_id,t_id,title,item_type,description,source_ref").in("t_id", tIds)
+          .order("concept_id"))
       : Promise.resolve({ data: [], error: null }),
-    supabasePublic.from("lr_concept_prereq").select("prereq_id,concept_id").like("concept_id", pref),
+    allRows(() => supabasePublic.from("lr_concept_prereq").select("prereq_id,concept_id")
+      .like("concept_id", pref).order("concept_id").order("prereq_id")),
     supabasePublic.from("lr_concept_evidence").select("concept_id,source,ref,verdict,score,at")
       .eq("user_id", USER).like("concept_id", pref),
-    supabasePublic.from("lr_memory_state").select("concept_id,value_alpha,value_beta,last_reviewed")
-      .eq("user_id", USER).like("concept_id", pref),
+    allRows(() => supabasePublic.from("lr_memory_state").select("concept_id,value_alpha,value_beta,last_reviewed")
+      .eq("user_id", USER).like("concept_id", pref).order("concept_id")),
     supabasePublic.from("lr_materials").select("title,url,status,chapter_prefix")
       .eq("course_id", course.cId).eq("kind", "lesson"),
     supabasePublic.from("dojo_projects").select("project,title,status,level,concepts,updated_at")
